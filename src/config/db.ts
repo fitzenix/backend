@@ -4,6 +4,9 @@ import { env } from './env';
 import { logger } from './logger';
 
 mongoose.set('strictQuery', true);
+// The HTTP server listens before Mongo is connected (cold-start friendly); let early
+// requests wait for the connection instead of failing after the 10s default.
+mongoose.set('bufferTimeoutMS', 30_000);
 
 /** Prefer IPv4 — some ISP DNS (esp. IPv6) return EREFUSED on MongoDB SRV lookups. */
 try {
@@ -45,7 +48,10 @@ export async function connectDB(uri: string = env.mongoUri): Promise<Connection>
     try {
       await mongoose.connect(uri, {
         serverSelectionTimeoutMS: 10_000,
-        autoIndex: !env.isProd,
+        maxPoolSize: 25,
+        minPoolSize: env.isTest ? 0 : 2,
+        // Indexes are created once, then reused. Prod previously skipped this, so hot queries scanned the collection.
+        autoIndex: true,
       });
       logger.info('MongoDB connected');
       return mongoose.connection;

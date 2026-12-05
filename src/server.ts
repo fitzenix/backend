@@ -3,22 +3,31 @@ import { createApp } from './app';
 import { connectDB } from './config/db';
 import { initSocket } from './realtime/socket';
 import { startScheduler } from './jobs/scheduler';
-import { env } from './config/env';
+import { env, assertProductionEnv } from './config/env';
 import { logger } from './config/logger';
 
 async function bootstrap(): Promise<void> {
-  await connectDB();
+  const { warnings } = assertProductionEnv();
+  warnings.forEach((w) => logger.warn(w));
 
   const app = createApp();
   const server = http.createServer(app);
 
   initSocket(server);
-  startScheduler();
 
-  server.listen(env.port, () => {
-    logger.info(`Fitzenix API listening on :${env.port} (${env.nodeEnv})`);
-    logger.info(`Docs at http://localhost:${env.port}/api/docs`);
+  // Bind the port first so the platform proxy / app wake-up ping (`/health`) is
+  // answered immediately on a cold start. Requests that need Mongo are buffered
+  // by mongoose (bufferTimeoutMS) until the connection below is ready.
+  await new Promise<void>((resolve) => {
+    server.listen(env.port, () => {
+      logger.info(`Fitzenix API listening on :${env.port} (${env.nodeEnv})`);
+      if (!env.isProd) logger.info(`Docs at http://localhost:${env.port}/api/docs`);
+      resolve();
+    });
   });
+
+  await connectDB();
+  startScheduler();
 
   const shutdown = (signal: NodeJS.Signals): void => {
     logger.info(`${signal} received, shutting down`);

@@ -27,6 +27,7 @@ import {
   mapRazorpayError,
   waitForRazorpayPayment,
 } from '../../services/payments/razorpayUpi';
+import { notifyLead } from '../../services/mail/leadNotify.service';
 
 function addDays(date: Date, days: number): Date {
   const d = new Date(date);
@@ -41,6 +42,10 @@ function normalizeIndianPhone(phone?: string | null): string | undefined {
   if (digits.length >= 10) return digits.slice(-10);
   return digits.length >= 6 ? digits : undefined;
 }
+
+const SAAS_SYNC_MIN_INTERVAL_MS = 10 * 60 * 1000;
+const saasSyncInFlight = new Set<string>();
+const saasSyncLastRun = new Map<string, number>();
 
 async function loadGym(ctx: Ctx): Promise<GymDocument> {
   if (!ctx.user.gym) throw ApiError.badRequest('A gym context is required');
@@ -60,10 +65,49 @@ export const billingService = {
     };
   },
 
-  async status(ctx: Ctx): Promise<{ gymId: string; gymName: string; access: GymAccessState }> {
+  async status(ctx: Ctx): Promise<{
+    gymId: string;
+    gymName: string;
+    access: GymAccessState;
+    usage: { memberCount: number; memberLimit: number | null; remainingMembers: number | null };
+  }> {
     const gym = await this.ensureFresh(await loadGym(ctx));
-    await this.syncSaasExpenses(gym);
-    return { gymId: String(gym._id), gymName: gym.name, access: computeGymAccess(gym) };
+    const access = computeGymAccess(gym);
+    const { quotaFrom, countGymMembers } = await import('./planQuota');
+    // Expense back-fill is idempotent bookkeeping — never make the app gate wait for it.
+    this.scheduleSaasExpenseSync(gym);
+    const used = await countGymMembers(String(gym._id));
+    const quota = quotaFrom(access, used);
+    return {
+      gymId: String(gym._id),
+      gymName: gym.name,
+      access,
+      usage: {
+        memberCount: quota.used,
+        memberLimit: quota.limit,
+        remainingMembers: quota.remaining,
+      },
+    };
+  },
+
+  /** Poll helper after GPay/UPI return — webhook may have settled the order already. */
+  async orderStatus(ctx: Ctx, orderId: string): Promise<{
+    orderId: string;
+    paymentStatus: string;
+    access: GymAccessState;
+  }> {
+    const gym = await this.ensureFresh(await loadGym(ctx));
+    const payment = await Payment.findOne({
+      orderId,
+      gym: gym._id,
+      purpose: PAYMENT_PURPOSE.PLATFORM,
+    });
+    if (!payment) throw ApiError.notFound('Payment order not found');
+    return {
+      orderId,
+      paymentStatus: payment.status,
+      access: computeGymAccess(gym),
+    };
   },
 
   /**
@@ -105,6 +149,9 @@ export const billingService = {
   },
 
   async checkout(ctx: Ctx, { plan }: BillingCheckoutInput) {
+    if (!ctx.user.emailVerified) {
+      throw ApiError.forbidden('Verify your email before purchasing a plan');
+    }
     if (ctx.user.role !== ROLES.GYM_OWNER && ctx.user.role !== ROLES.SUPER_ADMIN) {
       throw ApiError.forbidden('Only the gym owner can purchase a Fitzenix plan');
     }
@@ -139,6 +186,15 @@ export const billingService = {
     const mockSignature =
       mock && mockPaymentId ? MockGateway.sign(`${order.id}|${mockPaymentId}`) : undefined;
 
+    void notifyLead({
+      kind: 'checkout_started',
+      user: ctx.user,
+      gymName: gym.name,
+      plan: catalog.name,
+      amountPaise: catalog.pricePaise,
+      source: 'web_checkout',
+    });
+
     return {
       paymentId: String(payment._id),
       plan: catalog,
@@ -160,6 +216,9 @@ export const billingService = {
 
   /** UPI Collect via Razorpay API (used when owner pays with UPI). */
   async upiCollect(ctx: Ctx, { plan, vpa }: BillingUpiCollectInput) {
+    if (!ctx.user.emailVerified) {
+      throw ApiError.forbidden('Verify your email before purchasing a plan');
+    }
     if (ctx.user.role !== ROLES.GYM_OWNER && ctx.user.role !== ROLES.SUPER_ADMIN) {
       throw ApiError.forbidden('Only the gym owner can purchase a Fitzenix plan');
     }
@@ -264,6 +323,12 @@ export const billingService = {
     const payment = await Payment.findOne({ orderId, purpose: PAYMENT_PURPOSE.PLATFORM });
     if (!payment) throw ApiError.notFound('Payment not found');
     if (payment.status === PAYMENT_STATUS.PAID) return payment;
+    await gateway.confirmPayment({
+      paymentId,
+      orderId,
+      amountPaise: payment.amountPaise,
+      currency: payment.currency,
+    });
     await this.activateFromPayment(payment, paymentId);
     return payment;
   },
@@ -293,6 +358,14 @@ export const billingService = {
 
     const owner = await User.findById(gym.owner);
     if (owner) {
+      void notifyLead({
+        kind: 'plan_activated',
+        user: owner,
+        gymName: gym.name,
+        plan: catalog.name,
+        amountPaise: payment.amountPaise,
+        source: 'web_payment',
+      });
       await notificationService.notify({
         gym: gym._id,
         user: owner._id,
@@ -323,19 +396,58 @@ export const billingService = {
     });
   },
 
-  /** Turn already-paid SaaS charges into gym expenses (idempotent). */
+  /**
+   * Turn already-paid SaaS charges into gym expenses (idempotent).
+   * One lean read for payments + one for existing expenses, then insert only what is missing.
+   */
   async syncSaasExpenses(gym: GymDocument) {
     const paid = await Payment.find({
       gym: gym._id,
       status: PAYMENT_STATUS.PAID,
       $or: [{ purpose: PAYMENT_PURPOSE.PLATFORM }, { 'notes.purpose': PAYMENT_PURPOSE.PLATFORM }],
-    });
+    })
+      .select('_id gym amountPaise paidAt notes')
+      .lean();
+    if (!paid.length) return;
+
+    const notes = paid.map((p) => `saas:${String(p._id)}`);
+    const existing = await Expense.find({ gym: gym._id, note: { $in: notes } })
+      .select('note')
+      .lean();
+    const have = new Set(existing.map((e) => e.note));
+
     for (const payment of paid) {
-      const planId = String(payment.notes?.plan ?? '');
-      const catalog = getPlatformPlan(planId);
+      const note = `saas:${String(payment._id)}`;
+      if (have.has(note)) continue;
+      const catalog = getPlatformPlan(String((payment.notes as Record<string, unknown> | undefined)?.plan ?? ''));
       // eslint-disable-next-line no-await-in-loop
-      await this.recordSaasExpense(payment, catalog?.name ?? 'plan', gym.owner);
+      await Expense.create({
+        gym: payment.gym,
+        category: EXPENSE_CATEGORIES.MAINTENANCE,
+        title: `Fitzenix ${catalog?.name ?? 'plan'} plan`,
+        amountPaise: payment.amountPaise,
+        note,
+        date: payment.paidAt ?? new Date(),
+        recordedBy: gym.owner,
+      });
     }
+  },
+
+  /**
+   * Fire-and-forget wrapper: at most one run per gym at a time and one every
+   * 10 minutes, so frequent `/billing/status` calls stay cheap and never race.
+   */
+  scheduleSaasExpenseSync(gym: GymDocument): void {
+    const key = String(gym._id);
+    const now = Date.now();
+    if (saasSyncInFlight.has(key)) return;
+    const last = saasSyncLastRun.get(key) ?? 0;
+    if (now - last < SAAS_SYNC_MIN_INTERVAL_MS) return;
+    saasSyncLastRun.set(key, now);
+    saasSyncInFlight.add(key);
+    void this.syncSaasExpenses(gym)
+      .catch((err) => logger.warn({ err, gymId: key }, 'SaaS expense sync failed'))
+      .finally(() => saasSyncInFlight.delete(key));
   },
 
   async checkoutPage(orderId: string): Promise<{ html: string } | { alreadyPaid: true }> {

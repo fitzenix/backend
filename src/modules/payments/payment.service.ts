@@ -4,6 +4,7 @@ import { Invoice, type InvoiceDocument } from './invoice.model';
 import { Subscription } from '../memberships/subscription.model';
 import { MembershipPlan } from '../memberships/membershipPlan.model';
 import { User, type UserDocument } from '../users/user.model';
+import { Gym } from '../gyms/gym.model';
 import { ApiError } from '../../utils/ApiError';
 import { env } from '../../config/env';
 import { ROLES, PAYMENT_STATUS, PAYMENT_PURPOSE, SUBSCRIPTION_STATUS, INVOICE_STATUS, CURRENCY } from '../../config/constants';
@@ -13,8 +14,37 @@ import { getPaymentGateway } from '../../services/payments/index';
 import { membershipService } from '../memberships/membership.service';
 import { notificationService } from '../notifications/notification.service';
 import { logger } from '../../config/logger';
+import {
+  buildReceiptPdf,
+  formatInrFromPaise,
+  formatReceiptDate,
+  type ReceiptPdfLine,
+} from '../../utils/receiptPdf';
 import type { Ctx, Paginated } from '../../types/index';
 import type { CheckoutInput, VerifyInput, ListQuery } from './payment.validators';
+
+export type PaymentReceiptListItem = {
+  _id: string;
+  receiptNumber: string;
+  memberName: string;
+  memberEmail?: string;
+  description: string;
+  amountPaise: number;
+  currency: string;
+  status: string;
+  provider: string;
+  orderId?: string;
+  paymentId?: string;
+  paidAt?: string;
+  createdAt: string;
+  purpose: string;
+};
+
+export type PaymentReceiptFile = {
+  filename: string;
+  mime: 'application/pdf';
+  base64: string;
+};
 
 /** Razorpay webhook event shape (only the fields we consume). */
 interface RazorpayWebhookEvent {
@@ -48,14 +78,28 @@ export const paymentService = {
     const plan = await MembershipPlan.findOne({ _id: planId, gym, deletedAt: null });
     if (!plan) throw ApiError.notFound('Plan not found');
 
-    const start = new Date();
+    const now = new Date();
+    // Extend from remaining endDate so online renew keeps unused days without a coverage gap.
+    const currentActive = await Subscription.findOne({
+      gym,
+      member: member._id,
+      status: SUBSCRIPTION_STATUS.ACTIVE,
+      endDate: { $gte: now },
+    })
+      .select('endDate')
+      .lean();
+    const start = now;
+    const end =
+      currentActive?.endDate && currentActive.endDate > now
+        ? addDays(new Date(currentActive.endDate), plan.durationDays)
+        : addDays(start, plan.durationDays);
     const sub = await Subscription.create({
       gym,
       member: member._id,
       plan: plan._id,
       planSnapshot: { name: plan.name, durationDays: plan.durationDays, pricePaise: plan.pricePaise },
       startDate: start,
-      endDate: addDays(start, plan.durationDays),
+      endDate: end,
       status: SUBSCRIPTION_STATUS.PENDING,
     });
 
@@ -99,6 +143,12 @@ export const paymentService = {
     const payment = await Payment.findOne({ orderId, gym: requireTenant(ctx) });
     if (!payment) throw ApiError.notFound('Payment not found');
     if (payment.status === PAYMENT_STATUS.PAID) return payment; // idempotent
+    await gateway.confirmPayment({
+      paymentId,
+      orderId,
+      amountPaise: payment.amountPaise,
+      currency: payment.currency,
+    });
     await this.settlePayment(payment, paymentId);
     return payment;
   },
@@ -114,7 +164,25 @@ export const paymentService = {
       return { handled: false };
     }
 
-    if (event.event === 'payment.captured' && payment.status !== PAYMENT_STATUS.PAID) {
+    if (
+      (event.event === 'payment.captured' || event.event === 'payment.authorized') &&
+      payment.status !== PAYMENT_STATUS.PAID
+    ) {
+      // For authorized (manual capture), confirmPayment captures then we settle.
+      if (event.event === 'payment.authorized') {
+        try {
+          const gateway = getPaymentGateway();
+          await gateway.confirmPayment({
+            paymentId: entity.id,
+            orderId: entity.order_id,
+            amountPaise: payment.amountPaise,
+            currency: payment.currency,
+          });
+        } catch (err) {
+          logger.warn({ err, paymentId: entity.id }, 'Webhook authorized: capture/confirm failed');
+          return { handled: false };
+        }
+      }
       await this.settlePayment(payment, entity.id);
     } else if (event.event === 'payment.failed') {
       payment.status = PAYMENT_STATUS.FAILED;
@@ -242,6 +310,179 @@ export const paymentService = {
     const invoice = await Invoice.findOne(filter).populate('member', 'name email');
     if (!invoice) throw ApiError.notFound('Invoice not found');
     return invoice;
+  },
+
+  /**
+   * Paid / refunded membership payments for receipt history (excludes Fitzenix SaaS).
+   * Prefer successful Razorpay settlements; still includes manual paid rows so owners
+   * have a complete downloadable history.
+   */
+  async listReceipts(ctx: Ctx): Promise<Paginated<PaymentReceiptListItem>> {
+    const q = (ctx.validatedQuery ?? {}) as ListQuery;
+    const { page, limit, skip } = parseListQuery({
+      ...q,
+      sort: q.sort ?? 'paidAt',
+      order: q.order ?? 'desc',
+    });
+    const gym = requireTenant(ctx);
+    const filter: FilterQuery<IPayment> = {
+      gym,
+      status: { $in: [PAYMENT_STATUS.PAID, PAYMENT_STATUS.REFUNDED] },
+      purpose: { $ne: PAYMENT_PURPOSE.PLATFORM },
+      'notes.purpose': { $ne: PAYMENT_PURPOSE.PLATFORM },
+    };
+    if (ctx.user.role === ROLES.MEMBER) filter.member = ctx.user._id;
+    else if (q.memberId) filter.member = q.memberId;
+    if (q.status) filter.status = q.status;
+
+    const [rows, total] = await Promise.all([
+      Payment.find(filter)
+        .sort({ paidAt: -1, createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .populate('member', 'name email')
+        .populate('subscription', 'planSnapshot')
+        .lean(),
+      Payment.countDocuments(filter),
+    ]);
+
+    const paymentIds = rows.map((p) => p._id);
+    const invoices = await Invoice.find({ payment: { $in: paymentIds } })
+      .select('payment number items')
+      .lean();
+    const invoiceByPayment = new Map(
+      invoices.map((inv) => [String(inv.payment), inv] as const),
+    );
+
+    const items: PaymentReceiptListItem[] = rows.map((p) => {
+      const member =
+        p.member && typeof p.member === 'object' && 'name' in p.member
+          ? (p.member as { name?: string; email?: string })
+          : null;
+      const sub =
+        p.subscription && typeof p.subscription === 'object' && 'planSnapshot' in p.subscription
+          ? (p.subscription as { planSnapshot?: { name?: string } })
+          : null;
+      const invoice = invoiceByPayment.get(String(p._id));
+      const planName = sub?.planSnapshot?.name;
+      const invoiceDesc = invoice?.items?.[0]?.description;
+      const description =
+        planName ? `Membership: ${planName}` : invoiceDesc || (p.purpose === 'manual' ? 'Manual payment' : 'Gym payment');
+      return {
+        _id: String(p._id),
+        receiptNumber: invoice?.number || `RCP-${String(p._id).slice(-8).toUpperCase()}`,
+        memberName: member?.name?.trim() || 'Member',
+        memberEmail: member?.email,
+        description,
+        amountPaise: p.amountPaise,
+        currency: p.currency || CURRENCY,
+        status: p.status,
+        provider: p.provider,
+        orderId: p.orderId,
+        paymentId: p.paymentId,
+        paidAt: p.paidAt ? new Date(p.paidAt).toISOString() : undefined,
+        createdAt: new Date(p.createdAt).toISOString(),
+        purpose: p.purpose,
+      };
+    });
+
+    return { items, page, limit, total };
+  },
+
+  /** Generate a downloadable PDF receipt for a paid/refunded payment. */
+  async getReceiptPdf(ctx: Ctx, id: string): Promise<PaymentReceiptFile> {
+    const gymId = requireTenant(ctx);
+    const filter: FilterQuery<IPayment> = {
+      _id: id,
+      gym: gymId,
+      status: { $in: [PAYMENT_STATUS.PAID, PAYMENT_STATUS.REFUNDED] },
+      purpose: { $ne: PAYMENT_PURPOSE.PLATFORM },
+    };
+    if (ctx.user.role === ROLES.MEMBER) filter.member = ctx.user._id;
+
+    const payment = await Payment.findOne(filter)
+      .populate('member', 'name email phone')
+      .populate('subscription', 'planSnapshot')
+      .lean();
+    if (!payment) throw ApiError.notFound('Receipt not found');
+
+    const [gym, invoice] = await Promise.all([
+      Gym.findById(gymId).select('name phone email address').lean(),
+      Invoice.findOne({ payment: payment._id }).lean(),
+    ]);
+
+    const member =
+      payment.member && typeof payment.member === 'object' && 'name' in payment.member
+        ? (payment.member as { name?: string; email?: string; phone?: string })
+        : null;
+    const sub =
+      payment.subscription &&
+      typeof payment.subscription === 'object' &&
+      'planSnapshot' in payment.subscription
+        ? (payment.subscription as { planSnapshot?: { name?: string; durationDays?: number } })
+        : null;
+
+    const receiptNumber =
+      invoice?.number || `RCP-${String(payment._id).slice(-8).toUpperCase()}`;
+    const description =
+      sub?.planSnapshot?.name
+        ? `Membership: ${sub.planSnapshot.name}`
+        : invoice?.items?.[0]?.description || 'Gym payment';
+
+    const addressParts = [
+      gym?.address?.line1,
+      gym?.address?.line2,
+      [gym?.address?.city, gym?.address?.state].filter(Boolean).join(', '),
+      gym?.address?.pincode,
+    ].filter(Boolean);
+
+    const lines: ReceiptPdfLine[] = [
+      { text: gym?.name || 'Fitzenix Gym', size: 14, bold: true, gapAfter: 14 },
+      ...(addressParts.length
+        ? addressParts.map((t) => ({ text: String(t), size: 10, gapAfter: 12 }))
+        : [{ text: ' ', size: 8, gapAfter: 8 }]),
+      ...(gym?.phone ? [{ text: `Phone: ${gym.phone}`, size: 10, gapAfter: 12 }] : []),
+      { text: '-'.repeat(48), size: 10, gapAfter: 16 },
+      { text: `Receipt No: ${receiptNumber}`, size: 11, bold: true, gapAfter: 14 },
+      { text: `Status: ${String(payment.status).toUpperCase()}`, size: 11, gapAfter: 14 },
+      {
+        text: `Paid on: ${formatReceiptDate(payment.paidAt ?? payment.createdAt)}`,
+        size: 11,
+        gapAfter: 14,
+      },
+      { text: `Member: ${member?.name?.trim() || 'Member'}`, size: 11, gapAfter: 14 },
+      ...(member?.email ? [{ text: `Email: ${member.email}`, size: 10, gapAfter: 12 }] : []),
+      ...(member?.phone ? [{ text: `Phone: ${member.phone}`, size: 10, gapAfter: 12 }] : []),
+      { text: ' ', size: 8, gapAfter: 8 },
+      { text: 'Item', size: 11, bold: true, gapAfter: 12 },
+      { text: description, size: 11, gapAfter: 12 },
+      ...(sub?.planSnapshot?.durationDays
+        ? [{ text: `Duration: ${sub.planSnapshot.durationDays} days`, size: 10, gapAfter: 12 }]
+        : []),
+      { text: ' ', size: 8, gapAfter: 8 },
+      {
+        text: `Amount: ${formatInrFromPaise(payment.amountPaise)}`,
+        size: 13,
+        bold: true,
+        gapAfter: 16,
+      },
+      { text: `Payment method: ${payment.provider || 'razorpay'}`, size: 10, gapAfter: 12 },
+      ...(payment.orderId ? [{ text: `Order ID: ${payment.orderId}`, size: 9, gapAfter: 11 }] : []),
+      ...(payment.paymentId
+        ? [{ text: `Payment ID: ${payment.paymentId}`, size: 9, gapAfter: 11 }]
+        : []),
+      { text: ' ', size: 8, gapAfter: 10 },
+      { text: 'Thank you for your payment.', size: 10, gapAfter: 12 },
+      { text: 'This is a computer-generated receipt.', size: 9, gapAfter: 10 },
+    ];
+
+    const pdf = buildReceiptPdf(lines, 'Payment Receipt');
+    const safeName = receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return {
+      filename: `Fitzenix-Receipt-${safeName}.pdf`,
+      mime: 'application/pdf',
+      base64: pdf.toString('base64'),
+    };
   },
 };
 

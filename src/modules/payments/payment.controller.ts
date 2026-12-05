@@ -37,6 +37,16 @@ export const paymentController = {
     sendSuccess(res, { data: invoice });
   }),
 
+  listReceipts: asyncHandler<AuthedRequest>(async (req, res) => {
+    const { items, page, limit, total } = await paymentService.listReceipts(req);
+    sendSuccess(res, { data: items, meta: paginationMeta({ page, limit, total }) });
+  }),
+
+  getReceiptPdf: asyncHandler<AuthedRequest>(async (req, res) => {
+    const file = await paymentService.getReceiptPdf(req, req.params.id);
+    sendSuccess(res, { data: file, message: 'Receipt ready' });
+  }),
+
   /**
    * Razorpay webhook. Uses the raw body (captured by the JSON parser's verify
    * hook in app.ts) to verify the signature, then processes the event.
@@ -47,7 +57,9 @@ export const paymentController = {
     const rawBody = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body);
 
     if (!gateway.verifyWebhookSignature({ rawBody, signature })) {
-      logger.warn('Invalid webhook signature');
+      logger.warn(
+        'Invalid webhook signature — set RAZORPAY_WEBHOOK_SECRET to the secret from Razorpay Dashboard → Webhooks',
+      );
       res.status(400).json({ success: false, error: { code: 'BAD_REQUEST', message: 'Invalid signature' } });
       return;
     }
