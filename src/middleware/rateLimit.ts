@@ -57,3 +57,23 @@ export const demoRequestLimiter: RateLimitRequestHandler = rateLimit({
   skip: () => env.isTest,
   handler: rejectWith('Too many demo requests. Please try again later.'),
 });
+
+/** Limit public account-deletion requests to reduce automated abuse. */
+export const deletionLimiter: RateLimitRequestHandler = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: env.isProd ? 5 : 50,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => env.isTest,
+  handler: rejectWith('Too many account deletion requests. Please try again later.'),
+});
+
+/** Protect deletion verification and status endpoints while allowing normal polling. */
+export const deletionVerifyLimiter: RateLimitRequestHandler = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: env.isProd ? 60 : 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => env.isTest,
+  handler: rejectWith('Too many account deletion attempts. Please try again later.'),
+});

@@ -436,3 +436,118 @@ export function leadAlertEmail(input: {
     .join('\n');
   return { subject, html, text };
 }
+
+export function demoRequestAcknowledgementEmail(input: { name: string; gymName: string }): MailTemplate {
+  const first = escapeHtml(input.name.split(' ')[0] || 'there');
+  const gymName = escapeHtml(input.gymName);
+  const subject = `We received your FITZENIX demo request`;
+  const html = layout({
+    preheader: `Thanks for requesting a FITZENIX demo for ${input.gymName}.`,
+    titleHtml: `Thanks for your <span style="color:${RED};">interest</span>`,
+    introHtml: `Hi ${first}, we received your demo request for <strong style="color:${WHITE};font-weight:600;">${gymName}</strong>. Our team will be in touch soon to learn more about your gym.`,
+    bodyHtml: '',
+    showWelcome: true,
+  });
+  return {
+    subject,
+    html,
+    text: `Hi ${input.name}, we received your FITZENIX demo request for ${input.gymName}. Our team will be in touch soon.`,
+  };
+}
+
+export function demoRequestLeadEmail(input: {
+  name: string;
+  email: string;
+  phone: string;
+  city: string;
+  gymName: string;
+  createdAt: Date;
+}): MailTemplate {
+  const subject = `[FITZENIX Demo Request] ${input.gymName} · ${input.name}`;
+  const rows = [
+    { label: 'Name', value: input.name },
+    { label: 'Email', value: input.email },
+    { label: 'Phone', value: input.phone },
+    { label: 'Gym', value: input.gymName },
+    { label: 'City', value: input.city },
+    { label: 'Received', value: input.createdAt.toISOString() },
+  ];
+  const html = layout({
+    preheader: subject,
+    titleHtml: `New <span style="color:${RED};">demo request</span>`,
+    introHtml: 'A gym has requested a FITZENIX product demo. Follow up with this lead.',
+    bodyHtml: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:8px 0 0;border:1px solid ${BORDER};border-radius:12px;overflow:hidden;background:${GLASS_DARK};">${leadRows(rows)}</table>`,
+    showWelcome: false,
+  });
+  return {
+    subject,
+    html,
+    text: rows.map((row) => `${row.label}: ${row.value}`).join('\n'),
+  };
+}
+
+export function accountDeletionVerificationEmail(input: {
+  name: string;
+  code: string;
+  minutes: number;
+}): MailTemplate {
+  const first = escapeHtml(input.name.split(' ')[0] || 'there');
+  const subject = 'Verify your FITZENIX account deletion request';
+  const html = layout({
+    preheader: 'Confirm your account deletion request with this verification code.',
+    titleHtml: `Confirm account <span style="color:${RED};">deletion</span>`,
+    introHtml: `Hi ${first}, enter this code to verify your request to delete your FITZENIX account. If you did not make this request, you can ignore this email.`,
+    bodyHtml: otpBoxSection(input.code, input.minutes),
+    showWelcome: false,
+  });
+  return {
+    subject,
+    html,
+    text: `Your Fitzenix account deletion verification code is: ${input.code}. It expires in ${input.minutes} minutes. If you did not request account deletion, ignore this email.`,
+  };
+}
+
+export function accountDeletionCompleteEmail(): MailTemplate {
+  const subject = 'Your FITZENIX account has been deleted';
+  const html = layout({
+    preheader: 'Your FITZENIX account deletion is complete.',
+    titleHtml: `Account deletion <span style="color:${RED};">complete</span>`,
+    introHtml: 'Your FITZENIX account and associated personal data have been deleted. If you have questions, contact our support team.',
+    bodyHtml: '',
+    showWelcome: false,
+  });
+  return {
+    subject,
+    html,
+    text: 'Your FITZENIX account and associated personal data have been deleted. Contact support if you have any questions.',
+  };
+}
+
+export function accountDeletionSupportReviewEmail(input: {
+  requestId: string;
+  name: string;
+  email: string;
+  gymName: string;
+  reason?: string;
+}): MailTemplate {
+  const subject = `[FITZENIX] Gym-owner deletion request requires review`;
+  const rows = [
+    { label: 'Request ID', value: input.requestId },
+    { label: 'Name', value: input.name },
+    { label: 'Email', value: input.email },
+    { label: 'Gym', value: input.gymName },
+    { label: 'Reason', value: input.reason?.trim() || 'Not provided' },
+  ];
+  const html = layout({
+    preheader: subject,
+    titleHtml: `Deletion request needs <span style="color:${RED};">review</span>`,
+    introHtml: 'A verified gym owner has requested account deletion. Resolve gym ownership before processing the request.',
+    bodyHtml: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:8px 0 0;border:1px solid ${BORDER};border-radius:12px;overflow:hidden;background:${GLASS_DARK};">${leadRows(rows)}</table>`,
+    showWelcome: false,
+  });
+  return {
+    subject,
+    html,
+    text: `${subject}\n${rows.map((row) => `${row.label}: ${row.value}`).join('\n')}`,
+  };
+}
