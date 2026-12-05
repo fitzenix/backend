@@ -15,6 +15,8 @@ import financeRoutes from './modules/finance/finance.routes';
 import enquiryRoutes from './modules/enquiries/enquiry.routes';
 import importRoutes from './modules/imports/import.routes';
 import billingRoutes from './modules/billing/billing.routes';
+import demoRequestRoutes from './modules/demoRequests/demoRequest.routes';
+import accountDeletionRoutes from './modules/accountDeletion/accountDeletion.routes';
 
 const router = Router();
 
@@ -38,5 +40,7 @@ router.use('/finance', financeRoutes);
 router.use('/enquiries', enquiryRoutes);
 router.use('/imports', importRoutes);
 router.use('/billing', billingRoutes);
+router.use('/demo-requests', demoRequestRoutes);
+router.use('/account/deletion', accountDeletionRoutes);
 
 export default router;
