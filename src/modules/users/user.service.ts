@@ -1,3 +1,4 @@
+import { billingGym } from '../branches/scope';
 import type { FilterQuery } from 'mongoose';
 import { User, type IUser, type UserDocument } from './user.model';
 import { Gym } from '../gyms/gym.model';
@@ -8,7 +9,6 @@ import { parseListQuery, buildSearchFilter } from '../../utils/pagination';
 import { storageService } from '../../services/storage.service';
 import type { Ctx } from '../../types/index';
 import type { ListUsersQuery, CreateUserInput, UpdateUserInput, UpdateProfileInput } from './user.validators';
-import { GymTenure } from './gymTenure.model';
 import {
   findExistingAccount,
   openTenure,
@@ -37,7 +37,10 @@ export const userService = {
       deletedAt: null,
       ...buildSearchFilter(search, ['name', 'email', 'phone']),
     };
-    if (ctx.tenantId) filter.gym = ctx.tenantId;
+    if (ctx.tenantId && (q.role==='trainer'||q.role==='staff')){
+      const branch=await Gym.findById(ctx.tenantId).select('+employees')
+      filter.$and=[{$or:[{gym:ctx.tenantId},{_id:{$in:branch?.employees??[]}}]}]
+    } else if (ctx.tenantId) filter.gym = ctx.tenantId;
     if (q.status) filter.status = q.status;
     if (q.role) filter.role = q.role;
     // Non super_admin never see other gyms / super_admins.
@@ -56,33 +59,32 @@ export const userService = {
     const user = await User.findOne({ _id: id, deletedAt: null });
     if (!user) throw ApiError.notFound('User not found');
     if (ctx.tenantId && String(user.gym) !== String(ctx.tenantId)) {
-      const tenure = await GymTenure.exists({ gym: ctx.tenantId, member: user._id });
-      if (!tenure) throw ApiError.notFound('User not found');
+       throw ApiError.notFound('User not found');
     }
     return user;
   },
 
   async create(ctx: Ctx, data: CreateUserInput): Promise<UserDocument> {
-    const gymId = ctx.user.role === ROLES.SUPER_ADMIN ? data.gymId : ctx.user.gym ? String(ctx.user.gym) : null;
+    const gymId = ctx.user.role === ROLES.SUPER_ADMIN ? data.gymId : ctx.tenantId ?? (ctx.user.gym ? String(ctx.user.gym) : null);
     if (!gymId) throw ApiError.badRequest('gymId is required');
 
     if (data.role === ROLES.MEMBER || data.role === ROLES.STAFF || data.role === ROLES.TRAINER) {
       const { billingService } = await import('../billing/billing.service');
       const { computeGymAccess, hasGymFeature } = await import('../billing/billing.access');
       const gym = await Gym.findById(gymId);
-      if (gym) {
-        await billingService.ensureFresh(gym);
-        const access = computeGymAccess(gym);
-        if (data.role === ROLES.MEMBER) {
-          const { assertCanAddMembers } = await import('../billing/planQuota');
-          await assertCanAddMembers(gymId, 1, access);
-        }
-        if (data.role === ROLES.STAFF && !hasGymFeature(access, GYM_FEATURES.MULTI_STAFF)) {
-          throw ApiError.forbidden('Multi-staff is included in the Pro plan. Please upgrade to add staff.');
-        }
-        if (data.role === ROLES.TRAINER && !hasGymFeature(access, GYM_FEATURES.APPS)) {
-          throw ApiError.forbidden('Trainer accounts are included in your Fitzenix plan. Please upgrade.');
-        }
+      if (!gym) throw ApiError.notFound('Gym not found');
+      const primary=await billingGym(gym);
+      await billingService.ensureFresh(primary);
+      const access = computeGymAccess(primary);
+      if (data.role === ROLES.MEMBER) {
+        const { assertCanAddMembers } = await import('../billing/planQuota');
+        await assertCanAddMembers(gymId, 1, access);
+      }
+      if (data.role === ROLES.STAFF && !hasGymFeature(access, GYM_FEATURES.MULTI_STAFF)) {
+        throw ApiError.forbidden('Multi-staff is included in the Pro plan. Please upgrade to add staff.');
+      }
+      if (data.role === ROLES.TRAINER && !hasGymFeature(access, GYM_FEATURES.APPS)) {
+        throw ApiError.forbidden('Trainer accounts are included in your Fitzenix plan. Please upgrade.');
       }
     }
 
@@ -133,7 +135,12 @@ export const userService = {
     });
     await user.setPassword(data.password);
     try {
-      await user.save();
+      if (data.role === ROLES.MEMBER) {
+        const { withMemberSlot } = await import('../billing/planQuota');
+        await withMemberSlot(gymId, () => user.save());
+      } else {
+        await user.save();
+      }
     } catch (err: unknown) {
       // Parallel double-create on live: unique email index can race past findExistingAccount.
       const dup = err as { code?: number; keyValue?: Record<string, unknown> };

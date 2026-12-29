@@ -14,7 +14,8 @@ async function registerOwner(email = 'owner@a.com', gymName = 'Gym A') {
   const res = await request(app)
     .post(`${api}/auth/register`)
     .send({ name: 'Owner', email, password: 'Secret@123', gymName });
-  return res.body.data as { user: unknown; gym: unknown; accessToken: string; refreshToken: string };
+  const verified = await request(app).post(api+'/auth/otp/verify').send({email,otp:res.body.data.otp,purpose:'verify_email'}).expect(200);
+  return {...res.body.data,...verified.body.data} as { user: unknown; gym: unknown; accessToken: string; refreshToken: string };
 }
 
 const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
@@ -104,6 +105,8 @@ describe('Memberships + Payments', () => {
       .send({ name: 'Mem Three', email: 'm@a.com', password: 'Member@123', role: 'member' });
     expect(member.status).toBe(201);
 
+    const otpResponse = await request(app).post('/api/v1/auth/otp/request').send({email:'m@a.com'}).expect(200);
+    await request(app).post('/api/v1/auth/otp/verify').send({email:'m@a.com',otp:otpResponse.body.data.otp}).expect(200);
     const login = await request(app).post(`${api}/auth/login`).send({ email: 'm@a.com', password: 'Member@123' });
     const memberToken = login.body.data.accessToken;
 

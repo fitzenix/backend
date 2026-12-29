@@ -503,7 +503,7 @@ export function accountDeletionVerificationEmail(input: {
   return {
     subject,
     html,
-    text: `Your Fitzenix account deletion verification code is: ${input.code}. It expires in ${input.minutes} minutes. If you did not request account deletion, ignore this email.`,
+    text: `Your Fitzenix account deletion verification code is ${input.code}. It expires in ${input.minutes} minutes. If you did not request account deletion, ignore this email.`,
   };
 }
 
@@ -549,5 +549,55 @@ export function accountDeletionSupportReviewEmail(input: {
     subject,
     html,
     text: `${subject}\n${rows.map((row) => `${row.label}: ${row.value}`).join('\n')}`,
+  };
+}
+
+export function renewalEmail(
+  kind: string,
+  name: string,
+  gym: string,
+  plan: string,
+  date: string,
+  branch?: {phone?:string;email?:string;branding?:{tagline?:string;primaryColor?:string}},
+): MailTemplate {
+  const headings: Record<string, string> = {
+    upcoming: 'Upcoming membership expiry',
+    today: 'Your membership expires today',
+    expired: 'Your membership has expired',
+    payment: 'Renewal payment pending',
+    renewed: 'Membership renewed',
+  };
+  const subject = headings[kind];
+  const instruction =
+    kind === 'renewed'
+      ? 'Your renewal is confirmed. Check your plan in FITZENIX.'
+      : kind === 'payment'
+      ? 'Contact the gym desk to complete payment. If already paid, please contact the gym before paying again.'
+      : 'Contact your gym desk to choose a plan and renew.';
+  const label = kind === 'payment' ? 'Proposed expiry' : 'Expiry';
+  const details = plan + ' at ' + gym;
+  const contact=[branch?.branding?.tagline,branch?.phone,branch?.email].filter(Boolean).join(' / ');
+  const color=branch?.branding?.primaryColor;
+  const accent=color && /^#[0-9a-f]{6}$/i.test(color)?color:RED;
+  const text = [subject, 'Hi ' + name + ',', details, label + ' ' + date, instruction,contact].filter(Boolean).join('\n');
+  return {
+    subject,
+    text,
+    html: layout({
+      preheader: subject,
+      titleHtml: subject,
+      introHtml:
+        'Hi ' +
+        escapeHtml(name) +
+        ',<br><strong>' +
+        escapeHtml(details) +
+        '</strong><br>' +
+        label +
+        ' ' +
+        escapeHtml(date),
+      bodyHtml: '<p style="font-size:16px;line-height:1.6;color:' + WHITE + '">' + instruction + '</p>' +
+        (contact?'<p style="border-left:3px solid '+accent+';padding-left:12px;color:'+WHITE+'">'+escapeHtml(contact)+'</p>':''),
+      showWelcome: false,
+    }),
   };
 }

@@ -19,6 +19,7 @@ const listQuery = paginationQuery.extend({
 });
 
 const checkSchema = z.object({
+  qr:z.object({t:z.literal('fitzenix.checkin'),v:z.literal(1),g:objectId}).strict().optional(),
   memberId: objectId.optional(),
   source: z.enum(['self', 'staff', 'qr']).optional(),
 });

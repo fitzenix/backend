@@ -21,13 +21,19 @@ const registerPayload = {
   gymName: 'Test Gym',
 };
 
+async function verify(otp:string){
+  return request(app).post('/api/v1/auth/otp/verify').send({email:registerPayload.email,otp,purpose:'verify_email'}).expect(200)
+}
+
 describe('Auth', () => {
-  test('registers a gym owner and returns tokens + gym', async () => {
+  test('registers a gym owner and issues tokens only after verification', async () => {
     const res = await request(app).post('/api/v1/auth/register').send(registerPayload);
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
-    expect(res.body.data.accessToken).toBeDefined();
-    expect(res.body.data.refreshToken).toBeDefined();
+    expect(res.body.data.accessToken).toBeUndefined();
+    const verified = await verify(res.body.data.otp);
+    expect(verified.body.data.accessToken).toBeDefined();
+    expect(verified.body.data.refreshToken).toBeDefined();
     expect(res.body.data.user.role).toBe('gym_owner');
     expect(res.body.data.gym.name).toBe('Test Gym');
     expect(res.body.data.user.passwordHash).toBeUndefined();
@@ -47,7 +53,8 @@ describe('Auth', () => {
   });
 
   test('logs in and fetches the current user', async () => {
-    await request(app).post('/api/v1/auth/register').send(registerPayload);
+    const reg = await request(app).post('/api/v1/auth/register').send(registerPayload);
+    await verify(reg.body.data.otp);
     const login = await request(app)
       .post('/api/v1/auth/login')
       .send({ email: registerPayload.email, password: registerPayload.password });
@@ -69,7 +76,7 @@ describe('Auth', () => {
 
   test('rotates refresh tokens', async () => {
     const reg = await request(app).post('/api/v1/auth/register').send(registerPayload);
-    const { refreshToken } = reg.body.data;
+    const { refreshToken } = (await verify(reg.body.data.otp)).body.data;
     const res = await request(app).post('/api/v1/auth/refresh').send({ refreshToken });
     expect(res.status).toBe(200);
     expect(res.body.data.accessToken).toBeDefined();

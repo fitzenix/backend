@@ -6,7 +6,7 @@ import { ROLES } from '../config/constants';
  * Multi-tenant scoping. Every non–super_admin user belongs to exactly one gym.
  *   - super_admin: may target any gym via ?gymId / :gymId / X-Gym-Id, or operate
  *     platform-wide (req.tenantId = null).
- *   - everyone else: locked to their own user.gym.
+ *   - everyone else: defaults to user.gym after authentication validates an optional branch.
  *
  * Sets req.tenantId. Use `tenantFilter(req)` to keep queries scoped.
  */
@@ -21,7 +21,7 @@ export function resolveTenant(req: Request, _res: Response, next: NextFunction):
   }
 
   if (!req.user.gym) return next(ApiError.forbidden('User is not associated with any gym'));
-  req.tenantId = String(req.user.gym);
+  req.tenantId ??= String(req.user.gym);
   next();
 }
 

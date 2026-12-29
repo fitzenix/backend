@@ -11,6 +11,7 @@ export interface IEnquiry {
   status: EnquiryStatus;
   source?: string;
   interestedPlan?: string;
+  assignedTo?: Types.ObjectId | null;
   createdBy?: Types.ObjectId;
   convertedMember?: Types.ObjectId;
   createdAt: Date;
@@ -35,6 +36,7 @@ const enquirySchema = new Schema<IEnquiry, EnquiryModel>(
     },
     source: { type: String, trim: true },
     interestedPlan: { type: String, trim: true },
+    assignedTo: { type: Schema.Types.ObjectId, ref: "User" },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
     convertedMember: { type: Schema.Types.ObjectId, ref: 'User' },
   },

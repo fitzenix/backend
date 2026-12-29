@@ -1,3 +1,5 @@
+import { User } from '../users/user.model';
+import { Gym } from '../gyms/gym.model';
 import { Types } from 'mongoose';
 import { Notification, type NotificationDocument } from './notification.model';
 import { NotificationLog } from './notificationLog.model';
@@ -42,6 +44,10 @@ interface ListNotificationsQuery {
   unread?: boolean;
 }
 
+function inbox(ctx:Ctx){
+  const gym=ctx.tenantId??ctx.user.gym
+  return gym?{user:ctx.user._id,gym:{$in:[gym,null]}}:{user:ctx.user._id}
+}
 export const notificationService = {
   /**
    * Create in-app notification, emit via Socket.IO, and fan-out FCM push
@@ -344,6 +350,9 @@ export const notificationService = {
       await job.save();
 
       try {
+        if(job.gym&&!await Gym.exists({_id:job.gym,deletedAt:null,branchInactive:{$ne:true},status:{$ne:'suspended'}})){
+          job.status='cancelled';await job.save();continue
+        }
         if (job.topic) {
           // eslint-disable-next-line no-await-in-loop
           await this.sendTopic({
@@ -358,7 +367,8 @@ export const notificationService = {
         } else {
           const ids = (job.userIds?.length ? job.userIds : job.user ? [job.user] : []).map(String);
           // eslint-disable-next-line no-await-in-loop
-          await this.notifyMany(ids, {
+          const recipients=job.gym?(await User.find({_id:{$in:ids},gym:job.gym,deletedAt:null}).distinct('_id')).map(String):ids
+          await this.notifyMany(recipients, {
             gym: job.gym,
             type: job.type,
             event: job.event,
@@ -389,27 +399,26 @@ export const notificationService = {
   async list(ctx: Ctx): Promise<Paginated<NotificationDocument> & { unread: number }> {
     const q = (ctx.validatedQuery ?? {}) as ListNotificationsQuery;
     const { page, limit, skip, sort } = parseListQuery(q);
-    const filter: Record<string, unknown> = { user: ctx.user._id, deletedAt: null };
+    const filter: Record<string, unknown> = { ...inbox(ctx), deletedAt: null };
     if (q.unread === true) filter.readAt = null;
     const [items, total, unread] = await Promise.all([
       Notification.find(filter).sort(sort).skip(skip).limit(limit),
       Notification.countDocuments(filter),
-      Notification.countDocuments({ user: ctx.user._id, readAt: null, deletedAt: null }),
+      Notification.countDocuments({ ...inbox(ctx), readAt: null, deletedAt: null }),
     ]);
     return { items, page, limit, total, unread };
   },
 
   async unreadCount(ctx: Ctx): Promise<{ unread: number }> {
     const unread = await Notification.countDocuments({
-      user: ctx.user._id,
-      readAt: null,
+      ...inbox(ctx), readAt: null,
       deletedAt: null,
     });
     return { unread };
   },
 
   async markRead(ctx: Ctx, id: string): Promise<NotificationDocument> {
-    const n = await Notification.findOne({ _id: id, user: ctx.user._id, deletedAt: null });
+    const n = await Notification.findOne({ _id: id, ...inbox(ctx), deletedAt: null });
     if (!n) throw ApiError.notFound('Notification not found');
     if (!n.readAt) {
       n.readAt = new Date();
@@ -428,14 +437,14 @@ export const notificationService = {
 
   async markAllRead(ctx: Ctx): Promise<{ updated: number }> {
     const res = await Notification.updateMany(
-      { user: ctx.user._id, readAt: null, deletedAt: null },
+      { ...inbox(ctx), readAt: null, deletedAt: null },
       { $set: { readAt: new Date() } },
     );
     return { updated: res.modifiedCount };
   },
 
   async softDelete(ctx: Ctx, id: string): Promise<{ deleted: boolean }> {
-    const n = await Notification.findOne({ _id: id, user: ctx.user._id, deletedAt: null });
+    const n = await Notification.findOne({ _id: id, ...inbox(ctx), deletedAt: null });
     if (!n) throw ApiError.notFound('Notification not found');
     n.deletedAt = new Date();
     n.status = 'deleted';
@@ -448,7 +457,7 @@ export const notificationService = {
     id: string,
     status: 'delivered' | 'opened' | 'clicked' | 'dismissed',
   ): Promise<{ ok: boolean }> {
-    const n = await Notification.findOne({ _id: id, user: ctx.user._id });
+    const n = await Notification.findOne({ _id: id, ...inbox(ctx) });
     if (!n) throw ApiError.notFound('Notification not found');
     await NotificationLog.create({
       notification: n._id,
@@ -468,7 +477,7 @@ export const notificationService = {
       ctx.user.role === 'super_admin'
         ? {}
         : ctx.user.gym
-          ? { gym: ctx.user.gym }
+          ? { gym: ctx.tenantId ?? ctx.user.gym }
           : { user: ctx.user._id };
 
     const rows = await NotificationLog.aggregate([

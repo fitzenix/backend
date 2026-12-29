@@ -81,7 +81,7 @@ export const transferService = {
     ctx: Ctx,
     input: { userId?: string; email?: string; phone?: string },
   ): Promise<GymTransferDocument> {
-    const toGymId = ctx.user.gym ? String(ctx.user.gym) : null;
+    const toGymId = ctx.tenantId ?? (ctx.user.gym ? String(ctx.user.gym) : null);
     if (!toGymId) throw ApiError.badRequest('You are not linked to a gym');
 
     const match = input.userId
@@ -239,27 +239,33 @@ export const transferService = {
 
     const fromGymId = transfer.fromGym;
     const toGymId = transfer.toGym;
+    if(String(member.gym)!==String(fromGymId)) throw ApiError.conflict('Member location changed');
+    if(!await Gym.exists({_id:toGymId,deletedAt:null,branchInactive:{$ne:true},status:{$ne:'suspended'}})) throw ApiError.conflict('Destination inactive');
+    const source=await Gym.findById(fromGymId);
+    if(source?.organizationId && await Gym.exists({_id:toGymId,organizationId:source.organizationId}) &&
+       await Subscription.exists({member:member._id,gym:fromGymId,status:{$in:['active','pending']}}))
+       throw ApiError.conflict('Resolve existing memberships before transferring');
 
-    const { assertCanAddMembers } = await import('../billing/planQuota');
-    await assertCanAddMembers(String(toGymId));
+    const { withMemberSlot } = await import('../billing/planQuota');
+    await withMemberSlot(String(toGymId), async () => {
+      await Subscription.updateMany(
+        { member: member._id, gym: fromGymId, status: SUBSCRIPTION_STATUS.ACTIVE },
+        { $set: { status: SUBSCRIPTION_STATUS.CANCELLED, cancelledAt: new Date(), autoRenew: false } },
+      );
 
-    await Subscription.updateMany(
-      { member: member._id, gym: fromGymId, status: SUBSCRIPTION_STATUS.ACTIVE },
-      { $set: { status: SUBSCRIPTION_STATUS.CANCELLED, cancelledAt: new Date(), autoRenew: false } },
-    );
+      await closeTenure(member._id, fromGymId, TENURE_END_REASON.TRANSFERRED);
+      await openTenure(member._id, toGymId);
 
-    await closeTenure(member._id, fromGymId, TENURE_END_REASON.TRANSFERRED);
-    await openTenure(member._id, toGymId);
-
-    member.gym = toGymId as typeof member.gym;
-    member.status = USER_STATUS.ACTIVE;
-    if (member.memberProfile) {
-      member.memberProfile.assignedTrainer = null;
-    }
-    member.otpHash = undefined;
-    member.otpExpires = undefined;
-    member.otpPurpose = undefined;
-    await member.save();
+      member.gym = toGymId as typeof member.gym;
+      member.status = USER_STATUS.ACTIVE;
+      if (member.memberProfile) {
+        member.memberProfile.assignedTrainer = null;
+      }
+      member.otpHash = undefined;
+      member.otpExpires = undefined;
+      member.otpPurpose = undefined;
+      await member.save();
+    });
 
     transfer.status = TRANSFER_STATUS.ACCEPTED;
     transfer.acknowledgedAt = new Date();

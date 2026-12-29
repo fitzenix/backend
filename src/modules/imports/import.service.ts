@@ -1,3 +1,4 @@
+import { billingGym } from '../branches/scope';
 import { Types } from 'mongoose';
 import { User } from '../users/user.model';
 import { MembershipPlan } from '../memberships/membershipPlan.model';
@@ -134,10 +135,11 @@ export const importService = {
     const { Gym } = await import('../gyms/gym.model');
     const { billingService } = await import('../billing/billing.service');
     const { computeGymAccess } = await import('../billing/billing.access');
-    const { getMemberQuota, nextPlanHint } = await import('../billing/planQuota');
+    const { getMemberQuota, nextPlanHint, withMemberSlot } = await import('../billing/planQuota');
     const gymDoc = await Gym.findById(gym);
-    if (gymDoc) await billingService.ensureFresh(gymDoc);
-    const access = gymDoc ? computeGymAccess(gymDoc) : undefined;
+    const primary = gymDoc ? await billingGym(gymDoc) : null;
+    if (primary) await billingService.ensureFresh(primary);
+    const access = primary ? computeGymAccess(primary) : undefined;
     const quota = await getMemberQuota(gym, access);
     let remainingSlots = quota.remaining;
     let skippedForLimit = 0;
@@ -289,7 +291,7 @@ export const importService = {
           result.errors.push({
             sheet: 'Members',
             row: row.row,
-            message: `${quota.planName} allows ${quota.limit} members. You already have ${quota.used + result.members.created}.${nextPlanHint(quota.limit)} Extra rows were skipped.`,
+            message: `${quota.planName} allows ${quota.limit} members. You already have ${quota.limit}.${nextPlanHint(quota.limit)} Extra rows were skipped.`,
           });
         }
         continue;
@@ -307,9 +309,9 @@ export const importService = {
           memberProfile: { allowTwoSessions: row.allowTwoSessions, gender: 'unspecified', goals: [] },
         });
         await user.setPassword(secret.password);
-        await user.save();
+        const before = await withMemberSlot(gym, () => user.save());
         result.members.created += 1;
-        if (remainingSlots !== null) remainingSlots -= 1;
+        remainingSlots = before.remaining === null ? null : before.remaining - 1;
 
         if (row.planName) {
           const plan = planByName.get(row.planName.trim().toLowerCase());
@@ -370,6 +372,10 @@ export const importService = {
           }
         }
       } catch (err) {
+        if (err instanceof ApiError && err.code === 'MEMBER_LIMIT_REACHED') {
+          skippedForLimit += 1;
+          remainingSlots = 0;
+        }
         result.members.skipped += 1;
         result.errors.push({
           sheet: 'Members',
@@ -380,9 +386,8 @@ export const importService = {
     }
 
     if (result.quota) {
-      result.quota.skippedForLimit = skippedForLimit;
-      result.quota.used = quota.used + result.members.created;
-      result.quota.remaining = remainingSlots;
+      const current = await getMemberQuota(gym);
+      result.quota = { ...current, skippedForLimit };
     }
 
     return result;

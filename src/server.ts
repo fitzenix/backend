@@ -18,8 +18,10 @@ async function bootstrap(): Promise<void> {
   // Bind the port first so the platform proxy / app wake-up ping (`/health`) is
   // answered immediately on a cold start. Requests that need Mongo are buffered
   // by mongoose (bufferTimeoutMS) until the connection below is ready.
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
     server.listen(env.port, () => {
+      server.off('error', reject);
       logger.info(`Fitzenix API listening on :${env.port} (${env.nodeEnv})`);
       if (!env.isProd) logger.info(`Docs at http://localhost:${env.port}/api/docs`);
       resolve();
@@ -44,6 +46,10 @@ async function bootstrap(): Promise<void> {
 }
 
 bootstrap().catch((err) => {
+  if (err?.code === 'EADDRINUSE') {
+    logger.error(`Port ${env.port} is already in use. Stop the other server before starting Fitzenix.`);
+    process.exit(1);
+  }
   logger.error({ err }, 'Failed to start server');
   process.exit(1);
 });

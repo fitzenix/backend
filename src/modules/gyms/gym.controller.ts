@@ -1,3 +1,5 @@
+import { billingGym } from '../branches/scope';
+import { ApiError } from '../../utils/ApiError';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { sendSuccess, paginationMeta } from '../../utils/apiResponse';
 import { gymService } from './gym.service';
@@ -13,11 +15,13 @@ export const gymController = {
     const gym = await gymService.getMine(req);
     const { billingService } = await import('../billing/billing.service');
     const { computeGymAccess } = await import('../billing/billing.access');
-    await billingService.ensureFresh(gym);
-    sendSuccess(res, { data: { ...gym.toJSON(), access: computeGymAccess(gym) } });
+    const primary=await billingGym(gym);
+    await billingService.ensureFresh(primary);
+    sendSuccess(res, { data: { ...gym.toJSON(), access: computeGymAccess(primary) } });
   }),
 
   getOne: asyncHandler<AuthedRequest>(async (req, res) => {
+    if(req.user.role!=='super_admin' && req.params.id!==String(req.tenantId??req.user.gym)) throw ApiError.forbidden('Branch access denied');
     const gym = await gymService.getById(req.params.id);
     sendSuccess(res, { data: gym });
   }),

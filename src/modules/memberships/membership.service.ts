@@ -30,7 +30,7 @@ export const membershipService = {
     const q = (ctx.validatedQuery ?? {}) as ListQuery;
     const { page, limit, skip, sort, search } = parseListQuery(q);
     const filter: FilterQuery<IMembershipPlan> = {
-      gym,
+      $and:[{$or:[{gym},{sharedWith:gym,isActive:true}]}],
       deletedAt: null,
       ...buildSearchFilter(search, ['name']),
     };
@@ -47,13 +47,14 @@ export const membershipService = {
   },
 
   async getPlan(ctx: Ctx, id: string): Promise<MembershipPlanDocument> {
-    const plan = await MembershipPlan.findOne({ _id: id, gym: requireTenant(ctx), deletedAt: null });
+    const plan = await MembershipPlan.findOne({ _id: id, $or:[{gym:requireTenant(ctx)},{sharedWith:requireTenant(ctx),isActive:true}], deletedAt: null });
     if (!plan) throw ApiError.notFound('Plan not found');
     return plan;
   },
 
   async updatePlan(ctx: Ctx, id: string, data: UpdatePlanInput): Promise<MembershipPlanDocument> {
     const plan = await this.getPlan(ctx, id);
+    if(String(plan.gym)!==requireTenant(ctx))throw ApiError.forbidden('Edit shared plans at their original branch');
     Object.assign(plan, data);
     await plan.save();
     return plan;
@@ -61,6 +62,7 @@ export const membershipService = {
 
   async removePlan(ctx: Ctx, id: string): Promise<{ deleted: true }> {
     const plan = await this.getPlan(ctx, id);
+    if(String(plan.gym)!==requireTenant(ctx))throw ApiError.forbidden('Edit shared plans at their original branch');
     plan.deletedAt = new Date();
     plan.isActive = false;
     await plan.save();
@@ -158,6 +160,7 @@ export const membershipService = {
         paidAt: new Date(),
         notes: { markedPaidBy: String(ctx.user._id), manual: true },
       });
+      sub.activatedAt = new Date();
       sub.payment = payment._id;
       await sub.save();
 
@@ -199,6 +202,7 @@ export const membershipService = {
   async activateSubscription(subscriptionId: Types.ObjectId | string, paymentId?: Types.ObjectId | string): Promise<SubscriptionDocument> {
     const sub = await Subscription.findById(subscriptionId);
     if (!sub) throw ApiError.notFound('Subscription not found');
+    sub.activatedAt ??= new Date();
     sub.status = SUBSCRIPTION_STATUS.ACTIVE;
     if (paymentId) sub.payment = paymentId as Types.ObjectId;
     await sub.save();

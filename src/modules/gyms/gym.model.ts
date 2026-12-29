@@ -12,6 +12,7 @@ export interface GymBranding {
 }
 
 export interface GymSettings {
+  reminders?: {enabled:boolean; email:boolean; followUp:boolean; time:string; days:number[]};
   timezone: string;
   currency: string;
   allowMemberSelfCheckin: boolean;
@@ -22,6 +23,14 @@ export interface GymSettings {
 }
 
 export interface IGym {
+  organizationId?: Types.ObjectId;
+  branchCode?: string;
+  branchSlot?: number;
+  branchInactive?: boolean;
+  branchManager?: Types.ObjectId | null;
+  employees?: Types.ObjectId[];
+  memberWriteToken?: string;
+  memberWriteUntil?: Date;
   name: string;
   slug: string;
   owner: Types.ObjectId;
@@ -66,6 +75,7 @@ const brandingSchema = new Schema<GymBranding>(
 
 const settingsSchema = new Schema<GymSettings>(
   {
+    reminders: {type: new Schema({enabled:Boolean,email:Boolean,followUp:Boolean,time:String,days:[Number]}, {_id:false}), default:undefined},
     timezone: { type: String, default: 'Asia/Kolkata' },
     currency: { type: String, default: 'INR' },
     allowMemberSelfCheckin: { type: Boolean, default: true },
@@ -81,7 +91,15 @@ const settingsSchema = new Schema<GymSettings>(
 
 const gymSchema = new Schema<IGym, GymModel>(
   {
+    memberWriteToken: { type: String, select: false },
+    memberWriteUntil: { type: Date, select: false },
     name: { type: String, required: true, trim: true, maxlength: 160 },
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization' },
+    branchCode: String,
+    branchSlot: Number,
+    branchInactive: Boolean,
+    branchManager: {type:Schema.Types.ObjectId,ref:'User'},
+    employees: {type:[Schema.Types.ObjectId],default:undefined,select:false},
     slug: { type: String, required: true, unique: true, lowercase: true, index: true },
     owner: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     email: { type: String, lowercase: true, trim: true },
@@ -109,6 +127,9 @@ const gymSchema = new Schema<IGym, GymModel>(
 );
 
 gymSchema.index({ deletedAt: 1, status: 1, createdAt: -1 });
+gymSchema.index({organizationId:1,branchSlot:1},{unique:true,partialFilterExpression:{branchSlot:{$type:'number'}}});
+gymSchema.index({branchCode:1},{unique:true,sparse:true});
+gymSchema.index({employees:1},{sparse:true});
 invalidateReads(gymSchema, { gymFrom: 'id' });
 
 export const Gym = model<IGym, GymModel>('Gym', gymSchema);

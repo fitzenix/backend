@@ -68,14 +68,14 @@ function getZeptoApi(): SendMailClient | null {
   return zeptoApiClient;
 }
 
-async function sendViaSmtp(to: string, template: MailTemplate): Promise<void> {
+async function sendViaSmtp(to: string, template: MailTemplate, attempts = 2) {
   let lastError: unknown;
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const transport = getSmtpTransport();
     if (!transport) throw new Error('SMTP is not configured (SMTP_USER / SMTP_PASS)');
 
     try {
-      await transport.sendMail({
+      const info = await transport.sendMail({
         from: fromAddress(),
         replyTo: env.mail.replyTo || undefined,
         to,
@@ -83,19 +83,19 @@ async function sendViaSmtp(to: string, template: MailTemplate): Promise<void> {
         text: template.text,
         html: template.html,
       });
-      return;
+      return info.response;
     } catch (err) {
       lastError = err;
       smtpTransport = null;
       transport.close();
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500));
+      if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
 
   throw lastError;
 }
 
-async function sendViaZeptoApi(to: string, template: MailTemplate): Promise<void> {
+async function sendViaZeptoApi(to: string, template: MailTemplate) {
   const client = getZeptoApi();
   if (!client) throw new Error('ZEPTOMAIL_TOKEN is missing');
 
@@ -122,7 +122,17 @@ async function sendViaZeptoApi(to: string, template: MailTemplate): Promise<void
     payload.reply_to = [{ address: env.mail.replyTo, name: env.mail.fromName }];
   }
 
-  await client.sendMail(payload);
+  const response = await client.sendMail(payload);
+  return (response as unknown as {request_id?:string})?.request_id || "accepted";
+}
+
+export async function deliverRenewal(to: string, template: MailTemplate) {
+  const target = env.isProd ? to : process.env.RENEWAL_TEST_EMAIL;
+  if (!target || !mailService.enabled())
+    throw Object.assign(new Error('Renewal mail unavailable'), { code: 'MAIL_DISABLED' });
+  if (env.mail.driver === 'zeptomail') return sendViaSmtp(target, template, 1);
+  if (env.mail.driver === 'zeptomail_api') return sendViaZeptoApi(target, template);
+  throw Object.assign(new Error('ZeptoMail required'), { code: 'MAIL_DISABLED' });
 }
 
 export const mailService = {

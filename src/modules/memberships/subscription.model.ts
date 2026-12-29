@@ -11,6 +11,8 @@ export interface ISubscription {
   endDate: Date;
   status: SubscriptionStatus;
   payment: Types.ObjectId | null;
+  accessBranches?: Types.ObjectId[];
+  activatedAt?: Date;
   autoRenew: boolean;
   cancelledAt: Date | null;
   lastExpiryReminderAt: Date | null;
@@ -37,6 +39,8 @@ const subscriptionSchema = new Schema<ISubscription, SubscriptionModel>(
       index: true,
     },
     payment: { type: Schema.Types.ObjectId, ref: 'Payment', default: null },
+    accessBranches: {type:[Schema.Types.ObjectId],default:undefined},
+    activatedAt: Date,
     autoRenew: { type: Boolean, default: false },
     cancelledAt: { type: Date, default: null },
     lastExpiryReminderAt: { type: Date, default: null },
@@ -49,6 +53,9 @@ const subscriptionSchema = new Schema<ISubscription, SubscriptionModel>(
 // Compound index accelerates the "current active subscription for a member" query.
 subscriptionSchema.index({ gym: 1, member: 1, status: 1, endDate: -1 });
 subscriptionSchema.index({ gym: 1, status: 1, endDate: 1 });
+subscriptionSchema.index({gym:1,member:1,createdAt:-1,_id:-1});
+subscriptionSchema.index({gym:1,status:1,createdAt:1});
+subscriptionSchema.index({gym:1,activatedAt:1});
 invalidateReads(subscriptionSchema, { gymFrom: 'gym' });
 
 subscriptionSchema.virtual('isCurrentlyActive').get(function isActive(this: ISubscription) {

@@ -6,6 +6,8 @@ export type AttendanceSource = 'self' | 'staff' | 'qr';
 export type AttendanceSession = 'AM' | 'PM';
 
 export interface IAttendance {
+  visitKey?:string;
+  subscription?: Types.ObjectId;
   gym: Types.ObjectId;
   member: Types.ObjectId;
   checkInAt: Date;
@@ -25,6 +27,8 @@ export type AttendanceDocument = HydratedDocument<IAttendance>;
 
 const attendanceSchema = new Schema<IAttendance, AttendanceModel>(
   {
+    visitKey:{type:String,unique:true,sparse:true},
+    subscription: {type: Schema.Types.ObjectId,ref:'Subscription'},
     gym: { type: Schema.Types.ObjectId, ref: 'Gym', required: true, index: true },
     member: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     checkInAt: { type: Date, required: true, default: Date.now },

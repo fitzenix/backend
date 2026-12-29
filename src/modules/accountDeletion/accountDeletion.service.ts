@@ -1,3 +1,4 @@
+import { Organization } from '../branches/scope';
 import crypto from 'node:crypto';
 import { Types } from 'mongoose';
 import { env } from '../../config/env';
@@ -339,7 +340,13 @@ async function applyOwnerResolution(request: {
   });
   if (!successor) throw new Error('Selected ownership successor is no longer active in this gym');
 
+  const syncBranches=async()=>{
+    if(!gym.organizationId)return;
+    await Gym.updateMany({organizationId:gym._id,owner:request.user},{owner:successor._id});
+    await Organization.updateOne({_id:gym._id,owner:request.user},{owner:successor._id});
+  };
   if (String(gym.owner) === String(successor._id)) {
+    await syncBranches();
     if (successor.role !== ROLES.GYM_OWNER) {
       throw new Error('Gym ownership and successor role are inconsistent');
     }
@@ -374,6 +381,7 @@ async function applyOwnerResolution(request: {
   if (transfer.matchedCount !== 1) {
     throw new Error('Gym ownership changed while applying the transfer');
   }
+  await syncBranches();
   bustGym(gym._id);
 }
 

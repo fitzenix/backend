@@ -1,3 +1,4 @@
+import { User } from '../users/user.model';
 import type { FilterQuery } from 'mongoose';
 import { Enquiry, type IEnquiry, type EnquiryDocument } from './enquiry.model';
 import { ApiError } from '../../utils/ApiError';
@@ -49,6 +50,7 @@ export const enquiryService = {
     const { convertedMemberId, ...rest } = input;
     Object.assign(enquiry, rest);
     if (convertedMemberId) {
+      if(!await User.exists({_id:convertedMemberId,gym:requireTenant(ctx),role:'member',deletedAt:null}))throw ApiError.notFound('Member not found in this branch');
       enquiry.convertedMember = convertedMemberId as unknown as typeof enquiry.convertedMember;
       enquiry.status = ENQUIRY_STATUS.CONVERTED;
     }

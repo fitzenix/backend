@@ -1,3 +1,4 @@
+import { billingGym } from '../branches/scope';
 import crypto from 'node:crypto';
 import { Gym, type GymDocument } from '../gyms/gym.model';
 import { Payment, type PaymentDocument } from '../payments/payment.model';
@@ -51,7 +52,7 @@ async function loadGym(ctx: Ctx): Promise<GymDocument> {
   if (!ctx.user.gym) throw ApiError.badRequest('A gym context is required');
   const gym = await Gym.findOne({ _id: ctx.user.gym, deletedAt: null });
   if (!gym) throw ApiError.notFound('Gym not found');
-  return gym;
+  return billingGym(gym);
 }
 
 export const billingService = {
@@ -76,7 +77,8 @@ export const billingService = {
     const { quotaFrom, countGymMembers } = await import('./planQuota');
     // Expense back-fill is idempotent bookkeeping — never make the app gate wait for it.
     this.scheduleSaasExpenseSync(gym);
-    const used = await countGymMembers(String(gym._id));
+    // Entitlements come from the primary gym. Count members at the authorized location.
+    const used = await countGymMembers(String(ctx.tenantId ?? gym._id));
     const quota = quotaFrom(access, used);
     return {
       gymId: String(gym._id),

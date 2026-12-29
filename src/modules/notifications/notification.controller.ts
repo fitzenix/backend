@@ -1,3 +1,4 @@
+import { User } from '../users/user.model';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { sendSuccess, paginationMeta } from '../../utils/apiResponse';
 import { notificationService } from './notification.service';
@@ -14,9 +15,12 @@ function assertCanBroadcast(req: AuthedRequest): void {
   }
 }
 
+async function assertRecipients(gym:string|null,ids:string[]){
+ if(gym&&ids.length&&await User.countDocuments({_id:{$in:ids},gym,deletedAt:null})!==new Set(ids).size)throw ApiError.forbidden('Recipient outside branch')
+}
 function assertGymScope(req: AuthedRequest, gymId?: string | null): string | null {
   if (req.user.role === ROLES.SUPER_ADMIN) return gymId ?? null;
-  const own = req.user.gym ? String(req.user.gym) : null;
+  const own = req.tenantId ?? (req.user.gym ? String(req.user.gym) : null);
   if (gymId && own && gymId !== own) throw ApiError.forbidden('Gym ownership mismatch');
   return own;
 }
@@ -63,7 +67,7 @@ export const notificationController = {
     };
     const doc = await deviceTokenService.register({
       userId: String(req.user._id),
-      gymId: req.user.gym ? String(req.user.gym) : null,
+      gymId: req.tenantId ?? (req.user.gym ? String(req.user.gym) : null),
       role: req.user.role,
       ...body,
     });
@@ -100,6 +104,7 @@ export const notificationController = {
       dedupeKey?: string;
     };
     const gymId = assertGymScope(req, body.gymId);
+    await assertRecipients(gymId,[body.userId]);
     const n = await notificationService.notify({
       user: body.userId,
       gym: gymId,
@@ -129,6 +134,7 @@ export const notificationController = {
       dedupeKey?: string;
     };
     const gymId = assertGymScope(req, body.gymId);
+    await assertRecipients(gymId,body.userIds);
     const items = await notificationService.notifyMany(body.userIds, {
       gym: gymId,
       type: body.type,
@@ -192,6 +198,8 @@ export const notificationController = {
       dedupeKey?: string;
     };
     const gymId = assertGymScope(req, body.gymId);
+    await assertRecipients(gymId,[...(body.userIds??[]),...(body.userId?[body.userId]:[])]);
+    if(gymId&&body.topic&&body.topic!=='gym_'+gymId)throw ApiError.forbidden('Topic outside branch');
     const job = await notificationService.schedule({
       user: body.userId,
       userIds: body.userIds,

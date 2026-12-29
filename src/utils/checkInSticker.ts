@@ -5,7 +5,7 @@ import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { logger } from '../config/logger';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const stickerModuleDir = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_NAME = 'Fitzenix Check In Template.png';
 
 /** Measured on 1024×1536 template — white QR card ≈ 208–813 × 526–1089. */
@@ -37,7 +37,7 @@ export function encodeCheckInQr(gymId: string): string {
 /** Resolve template across tsx (src) and prod (dist) layouts. */
 export function resolveCheckInTemplatePath(): string | null {
   const candidates = [
-    path.resolve(__dirname, 'assets', TEMPLATE_NAME),
+    path.resolve(stickerModuleDir, 'assets', TEMPLATE_NAME),
     path.resolve(process.cwd(), 'src/utils/assets', TEMPLATE_NAME),
     path.resolve(process.cwd(), 'dist/utils/assets', TEMPLATE_NAME),
     path.resolve(process.cwd(), 'assets', TEMPLATE_NAME),
@@ -53,7 +53,7 @@ export function resolveCheckInTemplatePath(): string | null {
   return null;
 }
 
-export const CHECK_IN_TEMPLATE_PATH = resolveCheckInTemplatePath() ?? path.resolve(__dirname, 'assets', TEMPLATE_NAME);
+export const CHECK_IN_TEMPLATE_PATH = resolveCheckInTemplatePath() ?? path.resolve(stickerModuleDir, 'assets', TEMPLATE_NAME);
 
 function escapeXml(s: string): string {
   return s
@@ -250,7 +250,7 @@ export async function renderCheckInSticker(opts: {
     }
   } else {
     logger.warn(
-      { cwd: process.cwd(), moduleDir: __dirname },
+      { cwd: process.cwd(), moduleDir: stickerModuleDir },
       'check-in sticker template PNG missing — using fallback',
     );
   }

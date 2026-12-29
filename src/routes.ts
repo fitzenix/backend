@@ -1,3 +1,4 @@
+import branchRoutes from './modules/branches/routes';
 import { Router, type Request, type Response } from 'express';
 import authRoutes from './modules/auth/auth.routes';
 import userRoutes from './modules/users/user.routes';
@@ -24,6 +25,7 @@ router.get('/', (_req: Request, res: Response) =>
   res.json({ success: true, message: 'Fitzenix API v1', data: { docs: '/api/docs' } }),
 );
 
+router.use('/branches', branchRoutes);
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
 router.use('/gyms', gymRoutes);

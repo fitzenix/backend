@@ -1,3 +1,4 @@
+import renewalRoutes from './renewal.routes';
 import { Router } from 'express';
 import { membershipController } from './membership.controller';
 import { authenticate } from '../../middleware/auth';
@@ -33,6 +34,7 @@ router.get(
 );
 
 router.use(requireTenant);
+router.use('/renewals',authorize(ROLES.GYM_OWNER),renewalRoutes);
 
 // Plans
 router.get('/plans', validate({ query: listQuery }), membershipController.listPlans);

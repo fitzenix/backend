@@ -1,3 +1,4 @@
+import { authorizedBranch } from '../modules/branches/scope';
 import { ApiError } from '../utils/ApiError';
 import { asyncHandler } from '../utils/asyncHandler';
 import { verifyAccessToken } from '../utils/tokens';
@@ -36,10 +37,15 @@ export const authenticate = asyncHandler(async (req, _res, next) => {
     throw ApiError.unauthorized('Invalid or expired token');
   }
 
-  const user = await loadAuthUser(payload.sub);
+  const selected = req.get('X-Branch-Id');
+  const user = await User.findById(payload.sub);
   if (!user || user.deletedAt) throw ApiError.unauthorized('Account not found');
   if (user.status === USER_STATUS.SUSPENDED) throw ApiError.forbidden('Account suspended');
 
+  if (selected !== undefined && user.role !== 'super_admin') {
+    const branch = await authorizedBranch(user, selected);
+    req.tenantId = String(branch._id);
+  }
   req.user = user;
   req.auth = payload;
   next();

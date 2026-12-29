@@ -1,3 +1,4 @@
+import { createOwnedGym } from '../branches/scope';
 import type { FilterQuery } from 'mongoose';
 import { Gym, type IGym, type GymDocument } from './gym.model';
 import { User } from '../users/user.model';
@@ -16,7 +17,7 @@ const TRIAL_MS = 14 * 24 * 60 * 60 * 1000;
 /** Ensure the requester may operate on the given gym. */
 function assertGymAccess(ctx: Ctx, gym: GymDocument): void {
   if (ctx.user.role === ROLES.SUPER_ADMIN) return;
-  if (String(gym._id) !== String(ctx.user.gym)) throw ApiError.forbidden('Not your gym');
+  if (String(gym._id) !== String(ctx.tenantId ?? ctx.user.gym)) throw ApiError.forbidden('Not your gym');
 }
 
 export const gymService = {
@@ -40,11 +41,11 @@ export const gymService = {
 
   async getMine(ctx: Ctx): Promise<GymDocument> {
     if (!ctx.user.gym) throw ApiError.notFound('You are not linked to a gym');
-    return this.getById(String(ctx.user.gym));
+    return this.getById(String(ctx.tenantId ?? ctx.user.gym));
   },
 
   /** Super-admin: create a gym with a new or existing owner. */
-  async create(_ctx: Ctx, data: CreateGymInput): Promise<GymDocument> {
+  async create(ctx: Ctx, data: CreateGymInput): Promise<GymDocument> {
     let ownerId = data.ownerId;
 
     if (ownerId) {
@@ -53,7 +54,11 @@ export const gymService = {
       if (owner.role !== ROLES.GYM_OWNER && owner.role !== ROLES.SUPER_ADMIN) {
         throw ApiError.badRequest('User must be a gym owner');
       }
-      if (owner.gym) throw ApiError.conflict('Owner is already linked to a gym');
+      if (owner.gym) {
+        const { name, address, email, phone } = data;
+        const branch = await createOwnedGym(owner, ctx.user._id, { name, address, email, phone });
+        return this.getById(String(branch._id));
+      }
     } else if (data.owner) {
       const existing = await User.findOne({ email: data.owner.email.toLowerCase() });
       if (existing) throw ApiError.conflict('An account with this email already exists');
@@ -93,7 +98,7 @@ export const gymService = {
     assertGymAccess(ctx, gym);
     const { address, ...rest } = data;
     if (address) {
-      gym.address = { ...(gym.address ?? {}), ...address };
+      gym.address = { ...(gym.toObject().address ?? {}), ...address };
       gym.markModified('address');
     }
     Object.assign(gym, rest);
@@ -104,7 +109,7 @@ export const gymService = {
   async updateBranding(ctx: Ctx, id: string, data: BrandingInput): Promise<GymDocument> {
     const gym = await this.getById(id);
     assertGymAccess(ctx, gym);
-    gym.branding = { ...gym.branding, ...data };
+    gym.branding = { ...gym.toObject().branding, ...data };
     await gym.save();
     return gym;
   },
@@ -114,10 +119,10 @@ export const gymService = {
     assertGymAccess(ctx, gym);
     const { workingHours, ...rest } = data;
     gym.settings = {
-      ...gym.settings,
+      ...gym.toObject().settings,
       ...rest,
       ...(workingHours
-        ? { workingHours: { ...gym.settings.workingHours, ...workingHours } }
+        ? { workingHours: { ...gym.toObject().settings.workingHours, ...workingHours } }
         : {}),
     } as typeof gym.settings;
     gym.markModified('settings');

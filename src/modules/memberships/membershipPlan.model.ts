@@ -1,6 +1,7 @@
 import { Schema, model, Types, type Model, type HydratedDocument } from 'mongoose';
 
 export interface IMembershipPlan {
+  sharedWith?: Types.ObjectId[];
   gym: Types.ObjectId;
   name: string;
   description: string;
@@ -20,6 +21,7 @@ export type MembershipPlanDocument = HydratedDocument<IMembershipPlan>;
 
 const membershipPlanSchema = new Schema<IMembershipPlan, MembershipPlanModel>(
   {
+    sharedWith:{type:[Schema.Types.ObjectId],default:undefined,index:true},
     gym: { type: Schema.Types.ObjectId, ref: 'Gym', required: true, index: true },
     name: { type: String, required: true, trim: true, maxlength: 120 },
     description: { type: String, default: '' },

@@ -1,3 +1,4 @@
+import { billingGym } from '../modules/branches/scope';
 import type { Request, Response, NextFunction } from 'express';
 import { Gym } from '../modules/gyms/gym.model';
 import { ApiError } from '../utils/ApiError';
@@ -5,8 +6,6 @@ import { GYM_FEATURES, ROLES, type GymFeature } from '../config/constants';
 import { asyncHandler } from '../utils/asyncHandler';
 import { billingService } from '../modules/billing/billing.service';
 import { computeGymAccess, hasGymFeature, lockedMessageForRole } from '../modules/billing/billing.access';
-import { env } from '../config/env';
-import { gymDocCache } from '../utils/hotCache';
 
 /**
  * Blocks product APIs when the gym trial or paid plan has lapsed.
@@ -17,15 +16,10 @@ export const requireActiveGym = asyncHandler(async (req: Request, _res: Response
   if (req.user.role === ROLES.SUPER_ADMIN) return next();
   if (!req.user.gym) return next(ApiError.forbidden('User is not associated with any gym'));
 
-  const gymId = String(req.user.gym);
-  const cached = env.isTest ? undefined : gymDocCache.get(gymId);
-  const gym = cached
-    ? Gym.hydrate(cached)
-    : await Gym.findOne({ _id: req.user.gym, deletedAt: null });
-  if (!gym) return next(ApiError.notFound('Gym not found'));
-
+  const branch = await Gym.findOne({ _id: req.tenantId ?? req.user.gym, deletedAt: null });
+  if (!branch || branch.branchInactive || branch.status === 'suspended') throw ApiError.forbidden('Branch is inactive');
+  const gym = await billingGym(branch);
   await billingService.ensureFresh(gym);
-  if (!env.isTest) gymDocCache.set(gymId, gym.toObject() as unknown as Record<string, unknown>);
   const access = computeGymAccess(gym);
   req.gymAccess = access;
 

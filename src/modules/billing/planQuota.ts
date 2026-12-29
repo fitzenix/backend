@@ -1,3 +1,5 @@
+import { billingGym } from '../branches/scope';
+import { randomUUID } from 'node:crypto';
 import { User } from '../users/user.model';
 import { Gym } from '../gyms/gym.model';
 import { ApiError } from '../../utils/ApiError';
@@ -44,7 +46,8 @@ export function quotaFrom(access: GymAccessState, used: number): MemberQuota {
 export async function getMemberQuota(gymId: string, access?: GymAccessState): Promise<MemberQuota> {
   const gym = await Gym.findById(gymId);
   if (!gym) throw ApiError.notFound('Gym not found');
-  const state = access ?? computeGymAccess(gym);
+  if(gym.branchInactive) throw ApiError.forbidden("Inactive branch");
+  const state = access ?? computeGymAccess(await billingGym(gym));
   const used = await countGymMembers(gymId);
   return quotaFrom(state, used);
 }
@@ -59,7 +62,36 @@ export async function assertCanAddMembers(gymId: string, addCount = 1, access?: 
   if (addCount <= 0) return quota;
   if (quota.remaining === null) return quota;
   if (quota.remaining < addCount) {
-    throw ApiError.forbidden(memberLimitReachedMessage(quota));
+    if (quota.limit === 0) throw ApiError.gymLocked();
+    throw new ApiError(403, 'MEMBER_LIMIT_REACHED', memberLimitReachedMessage(quota), quota);
   }
   return quota;
+}
+
+// Serialize the final count and write across API workers, including standalone Mongo.
+// A crashed worker's lease expires. Only its owner may release it.
+export async function withMemberSlot(gymId: string, write: () => Promise<unknown>): Promise<MemberQuota> {
+  const token = randomUUID();
+  const deadline = Date.now() + 5000;
+  while (true) {
+    const lock = await Gym.updateOne(
+      { _id: gymId, $or: [{ memberWriteUntil: null }, { memberWriteUntil: { $lte: new Date() } }] },
+      { $set: { memberWriteToken: token, memberWriteUntil: new Date(Date.now() + 120000) } },
+      { timestamps: false },
+    );
+    if (lock.modifiedCount) break;
+    if (Date.now() >= deadline) throw ApiError.tooMany('Another member update is in progress. Please retry.');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  try {
+    const quota = await assertCanAddMembers(gymId);
+    await write();
+    return quota;
+  } finally {
+    await Gym.updateOne(
+      { _id: gymId, memberWriteToken: token },
+      { $unset: { memberWriteToken: 1, memberWriteUntil: 1 } },
+      { timestamps: false },
+    );
+  }
 }

@@ -5,7 +5,7 @@ import { connectDB, disconnectDB } from '../../src/config/db';
 let mongod: MongoMemoryServer | undefined;
 
 export async function setupTestDB(): Promise<void> {
-  mongod = await MongoMemoryServer.create();
+  mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 30000 } });
   await connectDB(mongod.getUri());
 }
 

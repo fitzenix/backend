@@ -1,6 +1,7 @@
 export type ErrorCode =
   | 'BAD_REQUEST'
   | 'UNAUTHORIZED'
+  | 'MEMBER_LIMIT_REACHED'
   | 'FORBIDDEN'
   | 'NOT_FOUND'
   | 'CONFLICT'

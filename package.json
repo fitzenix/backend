@@ -8,6 +8,8 @@
     "node": ">=18.0.0"
   },
   "scripts": {
+    "ota:init": "npm --prefix ../Fitzenix run ota:init",
+    "ota:doctor": "npm --prefix ../Fitzenix run ota:doctor",
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "build": "tsup",

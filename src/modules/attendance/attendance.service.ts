@@ -1,4 +1,5 @@
-import type { FilterQuery, Types } from 'mongoose';
+import { scope,homeGym } from '../branches/scope';
+import { Types, type FilterQuery } from 'mongoose';
 import {
   Attendance,
   type IAttendance,
@@ -12,7 +13,7 @@ import { Subscription } from '../memberships/subscription.model';
 import { ApiError } from '../../utils/ApiError';
 import { ROLES, ATTENDANCE_STATUS, SUBSCRIPTION_STATUS } from '../../config/constants';
 import { parseListQuery } from '../../utils/pagination';
-import { TTLCache } from '../../utils/cache';
+
 import {
   buildCheckInQrPayload,
   encodeCheckInQr,
@@ -21,6 +22,7 @@ import {
 import type { Ctx } from '../../types/index';
 
 interface CheckInput {
+  qr?: {g:string;t:'fitzenix.checkin';v:1};
   memberId?: string;
   source?: AttendanceSource;
 }
@@ -41,23 +43,31 @@ interface ListAttendanceQuery {
   order?: string;
 }
 
-/** Cache the self-checkin flag per gym for 5 min to avoid a read on every check-in. */
-const selfCheckinCache = new TTLCache<string, boolean>(1000, 5 * 60_000);
 
 function requireTenant(ctx: Ctx): string {
   if (!ctx.tenantId) throw ApiError.badRequest('A gym context is required');
   return ctx.tenantId;
 }
 
-function dayBounds(d: Date): { start: Date; end: Date } {
-  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
-  return { start, end };
-}
-
-/** Before noon → AM session, otherwise PM. Drives the two-sessions-a-day rule. */
-function resolveSession(d: Date): AttendanceSession {
-  return d.getHours() < 12 ? 'AM' : 'PM';
+// A member's daily limit spans branches. Use the home gym's clock for both
+// the QR status screen and the write, including days with a DST change.
+async function attendanceDay(home: string, now: Date) {
+  const timezone = { $ifNull: ['$settings.timezone', 'Asia/Kolkata'] };
+  const [day] = await Gym.aggregate<{ start: Date; end: Date; hour: number; allowSelf?: boolean }>([
+    { $match: { _id: new Types.ObjectId(home) } },
+    { $set: { start: { $dateTrunc: { date: now, unit: 'day', timezone } } } },
+    {
+      $project: {
+        start: 1,
+        end: { $dateAdd: { startDate: '$start', unit: 'day', amount: 1, timezone } },
+        hour: { $hour: { date: now, timezone } },
+        allowSelf: '$settings.allowMemberSelfCheckin',
+      },
+    },
+  ]);
+  if (!day) throw ApiError.notFound('Gym not found');
+  const session: AttendanceSession = day.hour < 12 ? 'AM' : 'PM';
+  return { checkInAt: { $gte: day.start, $lt: day.end }, session, allowSelf: day.allowSelf };
 }
 
 async function resolveMember(ctx: Ctx, memberId?: string): Promise<Types.ObjectId> {
@@ -79,8 +89,7 @@ const MEMBERSHIP_EXPIRED_MSG =
  * Ensure the member has a live gym membership before allowing a new check-in.
  * Lazily marks past-due ACTIVE rows as EXPIRED so the UI stays accurate.
  */
-async function assertActiveMembership(gymId: string, memberId: Types.ObjectId): Promise<void> {
-  const now = new Date();
+async function assertActiveMembership(gymId: string, memberId: Types.ObjectId, location: string, now: Date) {
   await Subscription.updateMany(
     {
       gym: gymId,
@@ -91,18 +100,22 @@ async function assertActiveMembership(gymId: string, memberId: Types.ObjectId): 
     { $set: { status: SUBSCRIPTION_STATUS.EXPIRED } },
   );
 
-  const live = await Subscription.exists({
+  const live = await Subscription.findOne({
+    ...(location !== gymId ? { accessBranches: location } : {}),
+    startDate: { $lte: now },
+    cancelledAt: null,
     gym: gymId,
     member: memberId,
     status: SUBSCRIPTION_STATUS.ACTIVE,
     endDate: { $gte: now },
-  });
+  }).select('_id accessBranches').lean();
 
   if (!live) {
     throw ApiError.membershipExpired(MEMBERSHIP_EXPIRED_MSG, {
       reason: 'membership_expired',
     });
   }
+  return live;
 }
 
 async function loadGymCheckInContext(gymId: string) {
@@ -128,33 +141,37 @@ async function loadGymCheckInContext(gymId: string) {
 }
 
 export const attendanceService = {
-  async checkIn(ctx: Ctx, { memberId, source }: CheckInput): Promise<AttendanceDocument> {
-    const gym = requireTenant(ctx);
+  async checkIn(ctx: Ctx, { memberId, source,qr }: CheckInput): Promise<AttendanceDocument> {
+    const home = requireTenant(ctx);
+    const gym = qr?.g ?? home;
     const isSelf = ctx.user.role === ROLES.MEMBER;
-
-    if (isSelf) {
-      const allowed = await selfCheckinCache.getOrSet(gym, async () => {
-        const g = await Gym.findById(gym).select('settings.allowMemberSelfCheckin').lean();
-        return g?.settings?.allowMemberSelfCheckin !== false;
-      });
-      if (!allowed) throw ApiError.forbidden('Self check-in is disabled for this gym');
+    if (qr && (source !== 'qr' || !isSelf)) throw ApiError.forbidden('Invalid scan');
+    const now = new Date();
+    const day = await attendanceDay(home, now);
+    let allowSelf = day.allowSelf;
+    if (gym !== home) {
+      const origin = await homeGym(ctx.user);
+      const branch = await Gym.findOne({
+        ...scope(origin), _id: gym, branchInactive: { $ne: true }, status: { $ne: 'suspended' },
+      }).select('settings.allowMemberSelfCheckin').lean();
+      if (!branch) throw ApiError.forbidden('Invalid check-in location');
+      allowSelf = branch.settings?.allowMemberSelfCheckin;
     }
+    if (isSelf && allowSelf === false) throw ApiError.forbidden('Self check-in is disabled for this gym');
 
     const member = await resolveMember(ctx, memberId);
-    await assertActiveMembership(gym, member);
-
-    const open = await Attendance.exists({ gym, member, status: ATTENDANCE_STATUS.CHECKED_IN });
-    if (open) throw ApiError.conflict('An open check-in already exists');
-
-    const now = new Date();
-    const { start, end } = dayBounds(now);
-    const [memberDoc, todaysCount] = await Promise.all([
+    const subscription = await assertActiveMembership(home, member, gym, now);
+    const { checkInAt, session } = day;
+    const [memberDoc, todays] = await Promise.all([
       User.findById(member).select('memberProfile.allowTwoSessions').lean(),
-      Attendance.countDocuments({ gym, member, checkInAt: { $gte: start, $lte: end } }),
+      Attendance.find({ member, checkInAt }).select('status session').lean(),
     ]);
+    if (todays.some(visit => visit.status === ATTENDANCE_STATUS.CHECKED_IN)) {
+      throw ApiError.conflict('An open check-in already exists');
+    }
     const allowTwoSessions = memberDoc?.memberProfile?.allowTwoSessions === true;
     const maxSessions = allowTwoSessions ? 2 : 1;
-    if (todaysCount >= maxSessions) {
+    if (todays.length >= maxSessions) {
       throw ApiError.conflict(
         allowTwoSessions
           ? 'Both check-ins for today have already been used'
@@ -162,20 +179,26 @@ export const attendanceService = {
       );
     }
 
-    const session = resolveSession(now);
-    if (todaysCount > 0) {
-      const usedThisSession = await Attendance.exists({
-        gym,
-        member,
-        session,
-        checkInAt: { $gte: start, $lte: end },
-      });
-      if (usedThisSession) {
-        throw ApiError.conflict(`Already checked in for the ${session} session today`);
-      }
+    if (todays.some(visit => visit.session === session)) {
+      throw ApiError.conflict(`Already checked in for the ${session} session today`);
     }
 
+    // Retire missed checkouts only on a valid return visit. The actual departure
+    // time and duration are unknown, so leave both null instead of counting overnight hours.
+    const start = checkInAt.$gte;
+    await Attendance.updateMany(
+      {
+        member,
+        gym: { $in: [home, ...(subscription.accessBranches ?? [])] },
+        status: ATTENDANCE_STATUS.CHECKED_IN,
+        checkInAt: { $lt: start },
+      },
+      { $set: { status: ATTENDANCE_STATUS.CHECKED_OUT } },
+    );
+
     return Attendance.create({
+      subscription: subscription._id,
+      visitKey: [member, start.toISOString(), allowTwoSessions ? session : 'day'].join(':'),
       gym,
       member,
       checkInAt: now,
@@ -218,8 +241,9 @@ export const attendanceService = {
     return { gymId: gym, checkedIn, failed, results };
   },
 
-  async checkOut(ctx: Ctx, { memberId }: CheckInput): Promise<AttendanceDocument> {
-    const gym = requireTenant(ctx);
+  async checkOut(ctx: Ctx, { memberId,qr,source }: CheckInput): Promise<AttendanceDocument> {
+    const gym=qr?.g??requireTenant(ctx);
+    if(qr && (source!=='qr'||ctx.user.role!==ROLES.MEMBER||!await Gym.exists({...scope(await homeGym(ctx.user)),_id:gym})))throw ApiError.forbidden('Invalid check-out location');
     const member = await resolveMember(ctx, memberId);
     const open = await Attendance.findOne({ gym, member, status: ATTENDANCE_STATUS.CHECKED_IN }).sort({
       checkInAt: -1,
@@ -280,18 +304,16 @@ export const attendanceService = {
       { $set: { status: SUBSCRIPTION_STATUS.EXPIRED } },
     );
 
+    const { checkInAt, session: currentSession } = await attendanceDay(gym, now);
     const [memberDoc, todays, liveSub] = await Promise.all([
       User.findById(member).select('memberProfile.allowTwoSessions').lean(),
-      (async () => {
-        const { start, end } = dayBounds(now);
-        return Attendance.find({ gym, member, checkInAt: { $gte: start, $lte: end } })
-          .sort({ checkInAt: 1 })
-          .lean();
-      })(),
+      Attendance.find({ member, checkInAt }).sort({ checkInAt: 1 }).lean(),
       Subscription.findOne({
         gym,
         member,
         status: SUBSCRIPTION_STATUS.ACTIVE,
+        startDate: { $lte: now },
+        cancelledAt: null,
         endDate: { $gte: now },
       })
         .select('_id endDate planSnapshot.name')
@@ -302,7 +324,6 @@ export const attendanceService = {
     const allowTwoSessions = memberDoc?.memberProfile?.allowTwoSessions === true;
     const maxSessions = allowTwoSessions ? 2 : 1;
     const open = todays.find(r => r.status === ATTENDANCE_STATUS.CHECKED_IN) ?? null;
-    const currentSession = resolveSession(now);
     const usedSessions = todays.map(r => r.session);
 
     let canCheckIn = false;

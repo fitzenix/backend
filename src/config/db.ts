@@ -40,7 +40,7 @@ async function sleep(ms: number): Promise<void> {
  * Connect to MongoDB. Accepts an optional URI override (used by tests with an
  * in-memory server). Retries transient DNS / network failures common with Atlas `mongodb+srv`.
  */
-export async function connectDB(uri: string = env.mongoUri): Promise<Connection> {
+export async function connectDB(uri: string = env.mongoUri, initialize = true): Promise<Connection> {
   const maxAttempts = env.isProd ? 5 : 8;
   let lastErr: unknown;
 
@@ -51,7 +51,7 @@ export async function connectDB(uri: string = env.mongoUri): Promise<Connection>
         maxPoolSize: 25,
         minPoolSize: env.isTest ? 0 : 2,
         // Indexes are created once, then reused. Prod previously skipped this, so hot queries scanned the collection.
-        autoIndex: true,
+        autoIndex: initialize, autoCreate: initialize,
       });
       logger.info('MongoDB connected');
       return mongoose.connection;

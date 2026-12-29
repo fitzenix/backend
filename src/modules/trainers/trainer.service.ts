@@ -1,3 +1,4 @@
+import { Gym } from '../gyms/gym.model';
 import type { FilterQuery, Types } from 'mongoose';
 import { User, type IUser, type UserDocument } from '../users/user.model';
 import { ApiError } from '../../utils/ApiError';
@@ -21,8 +22,9 @@ export const trainerService = {
     const gym = requireTenant(ctx);
     const q = (ctx.validatedQuery ?? {}) as { status?: IUser['status'] };
     const { page, limit, skip, sort, search } = parseListQuery(ctx.validatedQuery ?? {});
+    const branch=await Gym.findById(gym).select('+employees')
     const filter: FilterQuery<IUser> = {
-      gym,
+      $and:[{$or:[{gym},{_id:{$in:branch?.employees??[]}}]}],
       role: ROLES.TRAINER,
       deletedAt: null,
       ...buildSearchFilter(search, ['name', 'email']),
@@ -42,7 +44,8 @@ export const trainerService = {
 
     let trainer: UserDocument | null = null;
     if (trainerId) {
-      trainer = await User.findOne({ _id: trainerId, gym, role: ROLES.TRAINER, deletedAt: null });
+      const branch=await Gym.findById(gym).select('+employees')
+      trainer = await User.findOne({ _id: trainerId, $or:[{gym},{_id:{$in:branch?.employees??[]}}], role: ROLES.TRAINER, deletedAt: null });
       if (!trainer) throw ApiError.notFound('Trainer not found in this gym');
     }
 

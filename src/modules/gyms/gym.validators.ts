@@ -38,7 +38,28 @@ export const brandingSchema = z
 
 export const settingsSchema = z
   .object({
-    timezone: z.string().optional(),
+    reminders: z
+      .object({
+        enabled: z.boolean(),
+        email: z.boolean(),
+        followUp: z.boolean(),
+        time: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/),
+        days: z.array(z.number().int().min(-60).max(60)).max(20),
+      })
+      .strict()
+      .optional(),
+    timezone: z
+      .string()
+      .max(80)
+      .refine((timeZone) => {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone });
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'Invalid timezone')
+      .optional(),
     allowMemberSelfCheckin: z.boolean().optional(),
     membershipExpiryReminderDays: z.number().int().min(0).max(60).optional(),
     workingHours: z

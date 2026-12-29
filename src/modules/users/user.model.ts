@@ -55,6 +55,7 @@ export interface IUser {
   lastLoginAt?: Date;
   trainerProfile?: TrainerProfile;
   staffProfile?: StaffProfile;
+  renewalMutedGym?: Types.ObjectId;
   memberProfile?: MemberProfile;
   resetTokenHash?: string;
   resetTokenExpires?: Date;
@@ -138,6 +139,7 @@ const userSchema = new Schema<IUser, UserModel, IUserMethods>(
     lastLoginAt: { type: Date },
     trainerProfile: { type: trainerProfileSchema, default: undefined },
     staffProfile: { type: staffProfileSchema, default: undefined },
+    renewalMutedGym: {type:Schema.Types.ObjectId},
     memberProfile: { type: memberProfileSchema, default: undefined },
     resetTokenHash: { type: String, select: false },
     resetTokenExpires: { type: Date, select: false },

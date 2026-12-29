@@ -23,7 +23,7 @@ export function createApp(): Application {
     origin: env.corsOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Branch-Id'],
     optionsSuccessStatus: 204,
   };
   app.use(cors(corsOptions));

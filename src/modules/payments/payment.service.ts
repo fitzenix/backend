@@ -75,7 +75,7 @@ export const paymentService = {
         : await User.findOne({ _id: memberId, gym, role: ROLES.MEMBER, deletedAt: null });
     if (!member) throw ApiError.notFound('Member not found in this gym');
 
-    const plan = await MembershipPlan.findOne({ _id: planId, gym, deletedAt: null });
+    const plan = await MembershipPlan.findOne({ _id: planId, $or:[{gym},{sharedWith:gym,isActive:true}], deletedAt: null });
     if (!plan) throw ApiError.notFound('Plan not found');
 
     const now = new Date();
@@ -140,7 +140,7 @@ export const paymentService = {
     if (!gateway.verifyPaymentSignature({ orderId, paymentId, signature })) {
       throw ApiError.badRequest('Invalid payment signature');
     }
-    const payment = await Payment.findOne({ orderId, gym: requireTenant(ctx) });
+    const payment = await Payment.findOne({ orderId, gym: requireTenant(ctx), ...(ctx.user.role===ROLES.MEMBER?{member:ctx.user._id}:{}) });
     if (!payment) throw ApiError.notFound('Payment not found');
     if (payment.status === PAYMENT_STATUS.PAID) return payment; // idempotent
     await gateway.confirmPayment({
